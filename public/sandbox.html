@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- El código del ejercicio corre aquí, en un iframe sandbox (origen opaco): no ve la app, ni su
+     almacenamiento, y la política de abajo le impide hacer peticiones o cargar nada de fuera. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' http://localhost:* http://127.0.0.1:* https://localhost; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+</head>
+<body>
+<div id="root"></div>
+<!-- en el body: Testing Library necesita document.body al cargarse -->
+<script src="sandbox-vendor.js"></script>
+<script>
+"use strict";
+// mini-runner con la API de Jest más usada: test/it/describe, expect(...) y jest.fn()
+const tests = [], logs = [];
+let deadline = Date.now() + 3000;
+const __guard = () => { if (Date.now() > deadline) throw new Error("Tiempo agotado (más de 3 s): ¿hay un bucle infinito?"); };
+const fmt = (v) => { try { return v === undefined ? "undefined" : typeof v === "string" ? JSON.stringify(v) : v instanceof Element ? `<${v.tagName.toLowerCase()}>` : JSON.stringify(v, (k, x) => (typeof x === "function" ? "[Function]" : x === undefined ? "undefined" : x)) ?? String(v); } catch { return String(v); } };
+function equal(a, b) {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (a instanceof Map || a instanceof Set) return equal([...a], [...b]);
+  const ka = Object.keys(a).filter((k) => a[k] !== undefined), kb = Object.keys(b).filter((k) => b[k] !== undefined);
+  return ka.length === kb.length && ka.every((k) => equal(a[k], b[k]));
+}
+const text = (el) => (el?.textContent || "").replace(/\s+/g, " ").trim();
+function expect(actual) {
+  const make = (neg) => {
+    const check = (ok, msg) => { if (ok === neg) throw new Error(`${neg ? "No se esperaba que " : ""}${msg}`); };
+    const calls = () => { if (!actual?.mock) throw new Error("expect(...) necesita un jest.fn()"); return actual.mock.calls; };
+    return {
+      toBe: (e) => check(Object.is(actual, e), `expected ${fmt(actual)} to be ${fmt(e)}`),
+      toEqual: (e) => check(equal(actual, e), `expected ${fmt(actual)} to equal ${fmt(e)}`),
+      toStrictEqual: (e) => check(equal(actual, e), `expected ${fmt(actual)} to equal ${fmt(e)}`),
+      toBeTruthy: () => check(!!actual, `expected ${fmt(actual)} to be truthy`),
+      toBeFalsy: () => check(!actual, `expected ${fmt(actual)} to be falsy`),
+      toBeNull: () => check(actual === null, `expected ${fmt(actual)} to be null`),
+      toBeUndefined: () => check(actual === undefined, `expected ${fmt(actual)} to be undefined`),
+      toBeDefined: () => check(actual !== undefined, `expected value to be defined`),
+      toBeNaN: () => check(Number.isNaN(actual), `expected ${fmt(actual)} to be NaN`),
+      toBeGreaterThan: (e) => check(actual > e, `expected ${fmt(actual)} > ${fmt(e)}`),
+      toBeGreaterThanOrEqual: (e) => check(actual >= e, `expected ${fmt(actual)} >= ${fmt(e)}`),
+      toBeLessThan: (e) => check(actual < e, `expected ${fmt(actual)} < ${fmt(e)}`),
+      toBeLessThanOrEqual: (e) => check(actual <= e, `expected ${fmt(actual)} <= ${fmt(e)}`),
+      toBeCloseTo: (e, d = 2) => check(Math.abs(actual - e) < 10 ** -d / 2, `expected ${fmt(actual)} to be close to ${fmt(e)}`),
+      toContain: (e) => check(actual?.includes?.(e), `expected ${fmt(actual)} to contain ${fmt(e)}`),
+      toContainEqual: (e) => check([...actual].some((x) => equal(x, e)), `expected ${fmt(actual)} to contain ${fmt(e)}`),
+      toHaveLength: (n) => check(actual?.length === n, `expected length ${actual?.length} to be ${n}`),
+      toHaveProperty: (k, v) => check(actual != null && k in Object(actual) && (v === undefined || equal(actual[k], v)), `expected ${fmt(actual)} to have property ${k}`),
+      toMatch: (re) => check(typeof re === "string" ? String(actual).includes(re) : re.test(String(actual)), `expected ${fmt(actual)} to match ${re}`),
+      toMatchObject: (e) => check(Object.keys(e).every((k) => equal(actual?.[k], e[k])), `expected ${fmt(actual)} to match ${fmt(e)}`),
+      toBeInstanceOf: (C) => check(actual instanceof C, `expected value to be instance of ${C?.name}`),
+      toThrow: (m) => {
+        let err; try { actual(); } catch (e) { err = e; }
+        check(!!err && (m == null || (m instanceof RegExp ? m.test(err.message) : String(err.message).includes(m))), `expected function to throw${m ? ` ${m}` : ""}${err ? ` (threw: ${err.message})` : ""}`);
+      },
+      toHaveBeenCalled: () => check(calls().length > 0, "expected mock to have been called"),
+      toHaveBeenCalledTimes: (n) => check(calls().length === n, `expected mock to be called ${n} times, got ${calls().length}`),
+      toHaveBeenCalledWith: (...a) => check(calls().some((c) => equal(c, a)), `expected mock to be called with ${fmt(a)}; calls: ${fmt(calls())}`),
+      // los de jest-dom más comunes
+      toBeInTheDocument: () => check(!!actual && document.body.contains(actual), "expected element to be in the document"),
+      toHaveTextContent: (t) => check(t instanceof RegExp ? t.test(text(actual)) : text(actual).includes(t), `expected element text ${fmt(text(actual))} to contain ${fmt(t)}`),
+      toHaveValue: (v) => check(equal(actual?.type === "number" ? (actual.value === "" ? null : Number(actual.value)) : actual?.value, v), `expected value ${fmt(actual?.value)} to be ${fmt(v)}`),
+      toBeDisabled: () => check(!!actual?.disabled, "expected element to be disabled"),
+      toBeEnabled: () => check(!actual?.disabled, "expected element to be enabled"),
+      toBeChecked: () => check(!!actual?.checked, "expected element to be checked"),
+      toHaveAttribute: (a, v) => check(actual?.hasAttribute(a) && (v === undefined || actual.getAttribute(a) === String(v)), `expected element to have attribute ${a}${v !== undefined ? `="${v}"` : ""}`),
+      toHaveClass: (c) => check(!!actual?.classList?.contains(c), `expected element to have class ${c}`),
+      toBeVisible: () => check(!!actual && document.body.contains(actual) && getComputedStyle(actual).display !== "none" && !actual.hidden, "expected element to be visible"),
+    };
+  };
+  const m = make(false); m.not = make(true);
+  m.resolves = new Proxy({}, { get: (_, k) => async (...a) => expect(await actual)[k](...a) });
+  m.rejects = new Proxy({}, { get: (_, k) => async (...a) => { let e; try { await actual; } catch (x) { e = x; } if (!e) throw new Error("expected promise to reject"); return expect(() => { throw e; })[k](...a); } });
+  return m;
+}
+const jest = { fn: (impl = () => {}) => { const f = (...a) => { f.mock.calls.push(a); return f._impl(...a); }; f._impl = impl; f.mock = { calls: [] }; f.mockReturnValue = (v) => ((f._impl = () => v), f); f.mockImplementation = (g) => ((f._impl = g), f); f.mockResolvedValue = (v) => ((f._impl = () => Promise.resolve(v)), f); return f; } };
+let prefix = [];
+const describe = (name, fn) => { prefix.push(name); fn(); prefix.pop(); };
+const test = (name, fn) => tests.push({ name: [...prefix, name].join(" › "), fn });
+const it = test, hooks = { before: [], after: [] };
+const beforeEach = (f) => hooks.before.push(f), afterEach = (f) => hooks.after.push(f);
+console.log = (...a) => logs.push(a.map((x) => (typeof x === "string" ? x : fmt(x))).join(" "));
+
+addEventListener("message", async (ev) => {
+  if (ev.source !== parent) return;
+  const { code, tests: testCode } = ev.data || {};
+  const done = (out) => parent.postMessage({ type: "result", ...out, logs: logs.slice(0, 50) }, "*");
+  let compiled;
+  try {
+    compiled = guardLoops(transformCode(`${code}\n;\n${testCode}`, { transforms: ["jsx"], jsxRuntime: "classic", production: true }).code);
+  } catch (e) { return done({ compileError: e.message }); }
+  try {
+    // el código del alumno y los tests comparten ámbito, como si los tests estuvieran al final del archivo
+    new Function("test", "it", "describe", "expect", "jest", "beforeEach", "afterEach", "__guard", compiled)(test, it, describe, expect, jest, beforeEach, afterEach, __guard);
+  } catch (e) { return done({ compileError: `${e.name}: ${e.message}` }); }
+  const results = [];
+  for (const t of tests) {
+    deadline = Date.now() + 3000;
+    try {
+      for (const h of hooks.before) await h();
+      await Promise.race([t.fn(), new Promise((_, r) => setTimeout(() => r(new Error("El test tardó más de 3 s")), 3000))]);
+      results.push({ name: t.name, ok: true });
+    } catch (e) { results.push({ name: t.name, ok: false, error: String(e?.message || e).slice(0, 600) }); }
+    finally { try { for (const h of hooks.after) await h(); cleanup(); } catch {} }
+  }
+  done({ results });
+});
+parent.postMessage({ type: "ready" }, "*");
+</script>
+</body>
+</html>

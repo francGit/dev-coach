@@ -1,0 +1,6 @@
+{
+  "appId": "com.devcoach.app",
+  "appName": "Dev Coach",
+  "webDir": "public",
+  "android": { "allowMixedContent": false }
+}

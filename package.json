@@ -1,0 +1,46 @@
+{
+  "name": "dev-coach",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.mjs",
+  "productName": "Dev Coach",
+  "scripts": {
+    "build": "esbuild web/editor.js --bundle --format=esm --target=chrome110 --minify --outfile=public/editor.js && esbuild web/sandbox-vendor.js --bundle --format=iife --target=chrome110 --minify --define:process.env.NODE_ENV='\"development\"' --outfile=public/sandbox-vendor.js",
+    "start": "npm run build && node server.mjs",
+    "app": "npm run build && electron .",
+    "pack": "npm run build && electron-packager . \"Dev Coach\" --platform=darwin --arch=arm64 --out=dist --overwrite --no-asar --ignore=^/\\.env$ --ignore=^/dist --ignore=^/android --ignore=^/mobile --ignore=^/web --ignore=^/public/ort --ignore=^/public/tts-worker\\\\.js --ignore=^/public/mobile\\\\.js --ignore=^/tts-cache --ignore=^/models --ignore=^/progress\\.db --extend-info=electron/Info.extra.plist && codesign --force --deep -s - \"dist/Dev Coach-darwin-arm64/Dev Coach.app\"",
+    "mobile": "npm run build && esbuild mobile/api.js --bundle --format=iife --target=chrome110 --minify --outfile=public/mobile.js && esbuild mobile/tts-worker.js --bundle --format=esm --platform=browser --target=chrome110 --minify --outfile=public/tts-worker.js && mkdir -p public/ort && cp node_modules/@huggingface/transformers/dist/ort-wasm-simd-threaded.jsep.mjs public/ort/ort-wasm.js && cp node_modules/@huggingface/transformers/dist/ort-wasm-simd-threaded.jsep.wasm public/ort/ort-wasm.wasm",
+    "apk": "npm run mobile && cap sync android && cd android && JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ./gradlew -q assembleDebug && mkdir -p ../dist && cp app/build/outputs/apk/debug/app-debug.apk ../dist/DevCoach.apk"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.12.0",
+    "@capacitor-community/speech-recognition": "^7.0.1",
+    "@capacitor-community/text-to-speech": "^8.0.2",
+    "@capacitor/android": "^8.6.2",
+    "@capacitor/core": "^8.6.2",
+    "@capacitor/filesystem": "^8.1.5",
+    "@capacitor/preferences": "^8.0.1",
+    "kokoro-js": "^1.2.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.6.2",
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/theme-one-dark": "^6.1.3",
+    "@electron/packager": "^20.3.0",
+    "@reduxjs/toolkit": "^2.15.0",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.13",
+    "acorn": "^8.19.0",
+    "acorn-walk": "^8.3.5",
+    "codemirror": "^6.0.2",
+    "electron": "^45.4.1",
+    "esbuild": "^0.28.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-redux": "^9.3.1",
+    "sucrase": "^3.35.1"
+  }
+}

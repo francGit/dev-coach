@@ -1,0 +1,1389 @@
+import { AREAS, AREA, WEEKS, DAILY, DAYS } from "./plan.js";
+import { weekSummary, summaryText, summaryDelta, readiness, weights, verdict } from "./summary.js";
+import { createEditor } from "./editor.js";
+
+// ---------- estado ----------
+const KEY = "devcoach.v1";
+const today = () => new Date().toISOString().slice(0, 10);
+const DEFAULTS = () => ({ start: today(), days: {}, deck: [], results: [], voice: "", rate: 1 });
+// el progreso vive en SQLite (servidor local); localStorage queda solo como copia rápida
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `Error ${r.status}`);
+  return d;
+}
+
+// ---------- inicio de sesión: cada persona tiene su perfil (PIN opcional) y su propio plan ----------
+// pantalla completa sobre la app hasta que se elige o se crea un perfil
+function profileGate() {
+  const h = (x) => String(x).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const shell = document.querySelector(".shell");
+  return new Promise((resolve) => {
+    const box = document.createElement("div");
+    box.className = "login"; box.setAttribute("role", "dialog"); box.setAttribute("aria-modal", "true"); box.setAttribute("aria-labelledby", "login-h");
+    document.body.append(box); shell.inert = true;
+    const done = (P) => { box.remove(); shell.inert = false; resolve(P); };
+    const newForm = (first) => `
+      <form id="new" class="login-new">
+        <h3>${first ? "Crea tu perfil para empezar" : "Nuevo perfil"}</h3>
+        <label>Nombre <input type="text" id="n-name" maxlength="30" autocomplete="off" required></label>
+        <label>PIN (opcional, 4 a 8 números) <input type="password" id="n-pin" inputmode="numeric" pattern="\\d{4,8}" maxlength="8" autocomplete="new-password"></label>
+        <p class="muted">Con PIN, nadie más puede abrir tu plan desde este ${window.MOBILE ? "teléfono" : "Mac"}.</p>
+        <button class="primary" type="submit">Crear y entrar</button>
+      </form>`;
+    const render = (P, msg = "") => {
+      const first = !P.profiles.length;
+      box.innerHTML = `<div class="login-card">
+        <div class="brand"><div class="logo" aria-hidden="true">&lt;/&gt;</div><h1>Dev Coach<small>Junior React · 8 semanas</small></h1></div>
+        <h2 id="login-h">${first ? "Bienvenido" : "¿Quién va a practicar?"}</h2>
+        ${first ? "" : `<div class="who-list">${P.profiles.map((p) => `<button type="button" class="who-btn" data-id="${p.id}" data-pin="${p.hasPin}" data-name="${h(p.name)}">
+          <span class="avatar" aria-hidden="true">${h(p.name[0].toUpperCase())}</span><span>${h(p.name)}</span>${p.hasPin ? '<span class="muted">· con PIN</span>' : ""}</button>`).join("")}</div>
+          <form id="pin-form" hidden><label><span id="pin-l">PIN</span> <input type="password" id="pin" inputmode="numeric" maxlength="8" autocomplete="current-password"></label>
+          <button class="primary" type="submit">Entrar</button></form>
+          <details id="add"><summary>Añadir otra persona</summary>${newForm(false)}</details>`}
+        ${first ? newForm(true) : ""}
+        <p class="status error" id="login-st" role="alert">${h(msg)}</p></div>`;
+      const st = box.querySelector("#login-st"), err = (e) => { st.textContent = e.message; };
+      let chosen;
+      box.querySelectorAll(".who-btn").forEach((b) => b.onclick = () => {
+        chosen = +b.dataset.id; st.textContent = "";
+        box.querySelectorAll(".who-btn").forEach((x) => x.setAttribute("aria-pressed", x === b));
+        if (b.dataset.pin !== "true") return post("/api/login", { id: chosen }).then(done, err);
+        const f = box.querySelector("#pin-form"); f.hidden = false;
+        box.querySelector("#pin-l").textContent = `PIN de ${b.dataset.name}`;
+        box.querySelector("#pin").value = ""; box.querySelector("#pin").focus();
+      });
+      box.querySelector("#pin-form")?.addEventListener("submit", (e) => {
+        e.preventDefault();
+        post("/api/login", { id: chosen, pin: box.querySelector("#pin").value }).then(done, (e2) => { err(e2); box.querySelector("#pin").select(); });
+      });
+      box.querySelector("#new").addEventListener("submit", (e) => {
+        e.preventDefault();
+        post("/api/profiles/create", { name: box.querySelector("#n-name").value, pin: box.querySelector("#n-pin").value }).then((P) => done({ ...P, created: true }), err);
+      });
+      (box.querySelector(".who-btn") || box.querySelector("#n-name")).focus();
+    };
+    post("/api/profiles", {}).then((P) => P.active ? done(P) : render(P), (e) => render({ profiles: [] }, e.message));
+  });
+}
+const PROFILES = await profileGate();
+const ME = PROFILES.profiles.find((p) => p.id === PROFILES.active);
+const LOCAL = `${KEY}.${ME.id}`; // copia rápida por perfil
+const stored = await post("/api/state/get", {}).catch(() => ({}));
+const S = Object.assign(DEFAULTS(), stored.state || {});
+let saveTimer;
+// guarda ya lo pendiente, cierra la sesión y vuelve a la pantalla de perfiles
+async function logout() {
+  clearTimeout(saveTimer);
+  await post("/api/state/save", { state: S }).catch(() => {});
+  await post("/api/logout", {});
+  location.reload();
+}
+const save = () => {
+  try { localStorage.setItem(LOCAL, JSON.stringify(S)); } catch {}
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => post("/api/state/save", { state: S }).catch((e) => console.warn("No se guardó el progreso:", e.message)), 300);
+};
+let replacing = false; // al reemplazar el progreso, la página vieja no debe volver a guardar el suyo al recargar
+// al volver a la ventana: si en la nube hay un progreso más nuevo (del móvil), se recarga con él
+addEventListener("visibilitychange", async () => {
+  if (document.hidden || !S.cloud?.dir && !window.MOBILE) return;
+  const { changed } = await post("/api/cloud/pull", {}).catch(() => ({}));
+  if (changed) { replacing = true; location.reload(); }
+});
+addEventListener("beforeunload", () => !replacing && navigator.sendBeacon?.("/api/state/save", new Blob([JSON.stringify({ state: S })], { type: "application/json" })));
+save();
+// reemplaza todo el progreso (importar o restaurar una copia) y recarga la app
+async function replaceState(next) {
+  replacing = true; clearTimeout(saveTimer);
+  await post("/api/state/save", { state: Object.assign(DEFAULTS(), next), keepPrevious: true });
+  try { localStorage.setItem(LOCAL, JSON.stringify(Object.assign(DEFAULTS(), next))); } catch {}
+  location.reload();
+}
+
+const dayIndex = () => Math.max(0, Math.floor((Date.parse(today()) - Date.parse(S.start)) / 864e5));
+const off = () => S.weekOffset || 0; // semanas saltadas por el test de nivel
+const currentWeek = () => Math.min(WEEKS.length - 1, Math.floor(dayIndex() / 7) + off());
+let selWeek = currentWeek();
+const dayKey = () => `d${dayIndex()}`;
+function markDone(task) {
+  S.days[dayKey()] = { ...(S.days[dayKey()] || {}), [task]: true };
+  save();
+}
+
+// ---------- iconos (trazo, estilo Lucide) y anillo de puntuación ----------
+const svg = (d) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+const ICON = {
+  mic: svg('<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v1a7 7 0 0 1-14 0v-1M12 18v4M8 22h8"/>'),
+  headphones: svg('<path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/>'),
+  flame: svg('<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.4-.5-2-1-3-1-2.1-.2-4 2-6 .5 2.5 2 4.9 4 6.5s3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.2.4-2.3 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>'),
+  target: svg('<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>'),
+};
+// puntuación 0-100 como anillo (naranja → rosa), con el número en el centro
+function ring(score, label) {
+  const v = Math.max(0, Math.min(100, Math.round(score))), c = 2 * Math.PI * 44;
+  return `<div class="ring" role="img" aria-label="${esc(label)}: ${v} de 100"><svg viewBox="0 0 100 100"><circle class="track" cx="50" cy="50" r="44" fill="none" stroke-width="10"/>
+    <circle class="val" cx="50" cy="50" r="44" fill="none" stroke-width="10" stroke-dasharray="${(c * v) / 100} ${c}"/></svg><div><b>${v}</b><span>${esc(label)}</span></div></div>`;
+}
+// resumen fijo en la barra lateral: nivel actual y racha
+function sideStats() {
+  const box = document.getElementById("side-stats"); if (!box) return;
+  const n = streak();
+  box.innerHTML = `<div class="who"><span class="avatar" aria-hidden="true">${esc(ME.name[0].toUpperCase())}</span><div><b>${esc(ME.name)}</b>
+      <button class="link" id="switch">Cambiar de perfil</button></div></div>
+    <div class="stat">${ICON.target}<div><b>${esc(myLevel())}</b><span>Nivel para el puesto</span></div></div>
+    <div class="stat">${ICON.flame}<div><b>${n} ${n === 1 ? "día" : "días"}</b><span>Racha</span></div></div>`;
+  box.querySelector("#switch").onclick = logout;
+}
+
+// ---------- utilidades ----------
+const $ = (sel, el = document) => el.querySelector(sel);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const announce = (t) => { $("#live").textContent = t; };
+
+// ---------- sin internet o sin cuota: aviso con lo que sí funciona ----------
+const NET = {
+  offline: "Sin conexión a internet.",
+  quota: "Se agotó por ahora la cuota gratuita de Gemini; se recupera sola (normalmente en minutos u horas).",
+};
+function showNet(code) {
+  const box = document.getElementById("net"); if (!box) return;
+  if (!code) { box.hidden = true; return; }
+  box.innerHTML = `<p><strong>${NET[code]}</strong> Siguen funcionando: Repaso, el plan y volver a ejecutar los tests de un ejercicio ya abierto.
+    Generar preguntas y ejercicios, las entrevistas y las revisiones necesitan la IA.</p><button class="secondary" type="button" aria-label="Cerrar aviso">✕</button>`;
+  box.querySelector("button").onclick = () => (box.hidden = true);
+  box.hidden = false;
+}
+addEventListener("offline", () => showNet("offline"));
+addEventListener("online", () => showNet(null));
+async function api(path, body, { silent = false } = {}) {
+  if (!navigator.onLine && !["/api/tts", "/api/transcribe"].includes(path)) {
+    if (!silent) showNet("offline");
+    throw Object.assign(new Error(NET.offline), { code: "offline" });
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 200000);
+  try {
+    const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: ctrl.signal });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw Object.assign(new Error(data.error || `Error ${r.status}`), { code: data.code });
+    return data;
+  } catch (e) {
+    if (e.code && !silent) showNet(e.code);
+    throw Object.assign(new Error(e.name === "AbortError" ? "La IA tardó más de 3 minutos. Inténtalo otra vez." : e.message), { code: e.code });
+  } finally { clearTimeout(timer); }
+}
+
+// voz del entrevistador (Kokoro; si falla, la del sistema)
+function voices() { return speechSynthesis.getVoices().filter((v) => v.lang.startsWith("en")); }
+const VOICE_INFO = { af_heart: "Heart · mujer, cálida", am_michael: "Michael · hombre, natural", af_bella: "Bella · mujer, expresiva", am_puck: "Puck · hombre, animado" };
+let player = new Audio();
+const audioCache = new Map();
+function stopAudio() { player.pause(); speechSynthesis.cancel(); window.MOBILE?.stop(); }
+
+// móvil: la voz natural (Kokoro, ~90 MB) se descarga la primera vez; se muestra el avance
+if (window.MOBILE) {
+  let box, last = -1;
+  window.MOBILE.onVoiceProgress = ({ file, loaded, total }) => {
+    if (!/onnx/.test(file) || !total) return;
+    const p = Math.floor((100 * loaded) / total);
+    if (p === last) return; last = p;
+    box ??= Object.assign(document.body.appendChild(document.createElement("div")), { className: "toast", role: "status" });
+    box.textContent = `Descargando la voz natural (solo la primera vez): ${p} %`;
+    if (p >= 100) { setTimeout(() => box?.remove(), 2000); box = null; }
+  };
+}
+// pide (una sola vez) el audio de un texto; sirve también para precargar
+function audioUrl(text, voices) {
+  const [voice, voice2] = voices || [CFG.voices?.includes(S.voice) ? S.voice : CFG.voices?.[0]];
+  const key = `${voice}|${voice2}|${text}`;
+  if (!audioCache.has(key)) {
+    const p = fetch("/api/tts", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, voice, voice2 }) })
+      .then(async (r) => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status); return URL.createObjectURL(await r.blob()); });
+    p.catch(() => audioCache.delete(key));
+    audioCache.set(key, p);
+  }
+  return audioCache.get(key);
+}
+const prefetch = (voices, ...texts) => cfgReady.then(() => CFG.tts && texts.forEach((t) => audioUrl(t, voices).catch(() => {})));
+
+// la voz del sistema menos robótica: Premium/Mejorada > Siri > Samantha/Ava > cualquier en-US
+function bestSystemVoice() {
+  const us = voices().filter((v) => v.lang === "en-US" && !/Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Wobble|Jester|Organ|Trinoids|Whisper|Zarvox|Superstar|Good News|Albert|Fred|Grandma|Grandpa|Eddy|Flo|Reed|Rocko|Sandy|Shelley|Junior|Ralph|Kathy/.test(v.name));
+  return us.find((v) => /Premium|Mejorada|Enhanced/i.test(v.name)) || us.find((v) => /Siri/i.test(v.name))
+    || us.find((v) => /^(Ava|Samantha|Allison|Susan|Tom|Nathan|Zoe|Evan)/.test(v.name)) || us[0] || voices()[0];
+}
+function toast(msg) {
+  const t = document.createElement("div");
+  t.className = "toast"; t.setAttribute("role", "status"); t.textContent = msg;
+  document.body.append(t); setTimeout(() => t.remove(), 9000);
+}
+
+async function speak(text, rate = S.rate, voices) {
+  stopAudio();
+  await cfgReady;
+  if (CFG.tts) {
+    try {
+      const slow = setTimeout(() => toast("Preparando el audio… (la primera vez de un texto largo tarda un poco)"), 1500);
+      const url = await audioUrl(text, voices).finally(() => clearTimeout(slow));
+      player = new Audio(url);
+      player.playbackRate = rate; // conserva el tono
+      await new Promise((resolve) => { player.onended = player.onpause = player.onerror = resolve; player.play().catch(resolve); });
+      return;
+    } catch (e) {
+      console.warn("Voz natural no disponible, uso la del sistema:", e.message);
+      if (!speak.warned) {
+        speak.warned = true;
+        toast(window.MOBILE ? "La voz natural falló; uso la de Android." : "La voz natural falló; uso la voz del Mac.");
+      }
+      if (window.MOBILE) return window.MOBILE.speak(text, rate);
+    }
+  }
+  return new Promise((resolve) => {
+    const u = new SpeechSynthesisUtterance(text.replace(/^[AB]:\s*/gm, ""));
+    u.lang = "en-US"; u.rate = rate;
+    const v = voices().find((v) => v.name === S.voice) || bestSystemVoice();
+    if (v) { u.voice = v; u.lang = v.lang; }
+    u.onend = u.onerror = resolve;
+    speechSynthesis.speak(u);
+  });
+}
+
+// voz → texto. En Electron el reconocimiento del navegador no funciona: se graba y lo transcribe Whisper en el Mac.
+const SR = navigator.userAgent.includes("Electron") ? null : window.SpeechRecognition || window.webkitSpeechRecognition;
+let CFG = {};
+const cfgReady = fetch("/api/config").then((r) => r.json()).then((c) => { CFG = c; if (location.hash === "#plan" || !location.hash) go("plan"); }).catch(() => {});
+
+// graba hasta listenOnce.stop() (o 2 min), convierte a WAV 16 kHz mono y lo transcribe en el servidor
+// autoStop: corta solo cuando hablas y luego callas `pause` ms; si nadie habla en 12 s, para sin transcribir
+async function recordWav(onPhase, { autoStop, pause = 2000, onLevel } = {}) {
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch { throw new Error("Permite el micrófono (Ajustes del sistema → Privacidad → Micrófono)."); }
+  const rec = new MediaRecorder(stream), chunks = [];
+  rec.ondataavailable = (e) => chunks.push(e.data);
+  const stopped = new Promise((r) => (rec.onstop = r));
+  const stop = () => rec.state === "recording" && rec.stop();
+  let cancelled = false, spoke = !autoStop, vad, actx;
+  rec.start();
+  const timer = setTimeout(stop, 120000);
+  listenOnce.stop = stop;
+  listenOnce.cancel = () => { cancelled = true; stop(); };
+  if (autoStop || onLevel) {
+    actx = new AudioContext();
+    const an = actx.createAnalyser(); an.fftSize = 2048;
+    actx.createMediaStreamSource(stream).connect(an);
+    const buf = new Float32Array(an.fftSize), t0 = Date.now();
+    let noise = 0.008, quietSince = t0;
+    vad = setInterval(() => {
+      an.getFloatTimeDomainData(buf);
+      let sum = 0; for (const v of buf) sum += v * v;
+      const rms = Math.sqrt(sum / buf.length);
+      onLevel?.(Math.min(1, rms * 12));
+      if (!autoStop) return;
+      if (Date.now() - t0 < 400) { noise = Math.max(noise, rms); return; } // ruido de fondo
+      if (rms > Math.max(0.02, noise * 2.5)) { spoke = true; quietSince = Date.now(); }
+      else if (spoke && Date.now() - quietSince > pause) stop();
+      else if (!spoke && Date.now() - t0 > 12000) stop();
+    }, 100);
+  }
+  await stopped;
+  clearInterval(vad); actx?.close();
+  if (cancelled || !spoke) {
+    clearTimeout(timer); stream.getTracks().forEach((t) => t.stop());
+    throw Object.assign(new Error(cancelled ? "Cancelado." : "No te oí."), { cancelled, silent: !cancelled });
+  }
+  onPhase?.("processing");
+  clearTimeout(timer); stream.getTracks().forEach((t) => t.stop());
+  const ctx = new AudioContext();
+  const decoded = await ctx.decodeAudioData(await new Blob(chunks).arrayBuffer())
+    .catch(() => { throw new Error("La grabación quedó vacía. Pulsa el micrófono, habla y luego pulsa ■."); })
+    .finally(() => ctx.close());
+  const off = new OfflineAudioContext(1, Math.ceil(decoded.duration * 16000), 16000);
+  const src = off.createBufferSource(); src.buffer = decoded; src.connect(off.destination); src.start();
+  const pcm = (await off.startRendering()).getChannelData(0);
+  const buf = new DataView(new ArrayBuffer(44 + pcm.length * 2));
+  const str = (o, t) => [...t].forEach((c, i) => buf.setUint8(o + i, c.charCodeAt(0)));
+  str(0, "RIFF"); buf.setUint32(4, 36 + pcm.length * 2, true); str(8, "WAVEfmt "); buf.setUint32(16, 16, true);
+  buf.setUint16(20, 1, true); buf.setUint16(22, 1, true); buf.setUint32(24, 16000, true); buf.setUint32(28, 32000, true);
+  buf.setUint16(32, 2, true); buf.setUint16(34, 16, true); str(36, "data"); buf.setUint32(40, pcm.length * 2, true);
+  pcm.forEach((v, i) => buf.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 0x7fff, true));
+  let bin = ""; const bytes = new Uint8Array(buf.buffer);
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+async function recordAndTranscribe(onPhase, opts) {
+  const { text } = await api("/api/transcribe", { audio: await recordWav(onPhase, opts) });
+  if (!text) throw new Error("No se oyó nada. Prueba otra vez.");
+  return text;
+}
+
+// auto: termina sola cuando dejas de hablar (conversación manos libres); si no, escucha hasta que pulsas parar
+function listenOnce(onInterim, onPhase, { auto = false } = {}) {
+  if (!SR && CFG.transcribe) return recordAndTranscribe(onPhase);
+  return new Promise((resolve, reject) => {
+    if (!SR) return reject(new Error("El dictado no está disponible. Mientras, escribe tu respuesta."));
+    const rec = new SR();
+    rec.lang = "en-US"; rec.interimResults = true; rec.maxAlternatives = 1; rec.continuous = !auto;
+    let finalText = "";
+    rec.onresult = (e) => {
+      let interim = "";
+      for (const r of e.results) (r.isFinal ? (finalText = r[0].transcript) : (interim += r[0].transcript));
+      onInterim?.(finalText || interim);
+    };
+    rec.onerror = (e) => reject(new Error(e.error === "not-allowed" ? "Permite el micrófono para esta página." : e.error === "no-speech" ? "No se oyó nada. Prueba otra vez." : `Micrófono: ${e.error}`));
+    rec.onend = () => resolve(finalText);
+    rec.start();
+    listenOnce.stop = () => { onPhase?.("processing"); rec.stop(); };
+  });
+}
+
+// Un solo flujo de micrófono para todas las vistas: grabando (con reloj) → transcribiendo → listo.
+// Mientras transcribe, el botón y los controles de `lock` quedan bloqueados para no perder la respuesta.
+async function micFlow(btn, status, { onInterim, stopHTML = "■", lock = [], capture = listenOnce, busyText = "Transcribiendo tu voz… suele tardar unos segundos" } = {}) {
+  if (btn.dataset.phase === "rec") return listenOnce.stop?.();
+  if (btn.dataset.phase === "busy") return null;
+  const idleHTML = btn.innerHTML, idleLabel = btn.getAttribute("aria-label");
+  const say = (html, cls = "status muted") => { status.className = cls; status.innerHTML = html; };
+  stopAudio();
+  btn.dataset.phase = "rec"; btn.setAttribute("aria-pressed", "true"); btn.innerHTML = stopHTML;
+  if (idleLabel) btn.setAttribute("aria-label", "Terminar grabación");
+  const t0 = Date.now();
+  const clock = () => { const sec = Math.floor((Date.now() - t0) / 1000); say(`<span class="rec-dot" aria-hidden="true"></span>Grabando ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")} · pulsa ■ cuando termines`); };
+  clock(); const tick = setInterval(clock, 1000);
+  const busy = () => {
+    clearInterval(tick);
+    btn.dataset.phase = "busy"; btn.disabled = true; btn.setAttribute("aria-busy", "true"); btn.setAttribute("aria-pressed", "false");
+    btn.innerHTML = `<span class="spinner" aria-hidden="true"></span>`;
+    if (idleLabel) btn.setAttribute("aria-label", "Procesando");
+    lock.forEach((el) => el && (el.disabled = true));
+    say(`<span class="spinner" aria-hidden="true"></span>${busyText}`);
+  };
+  try {
+    const text = await capture(onInterim, (phase) => phase === "processing" && busy());
+    say("");
+    return text;
+  } catch (e) {
+    say(esc(e.message), "status error");
+    return null;
+  } finally {
+    clearInterval(tick);
+    btn.dataset.phase = ""; btn.disabled = false; btn.removeAttribute("aria-busy"); btn.setAttribute("aria-pressed", "false");
+    btn.innerHTML = idleHTML;
+    if (idleLabel) btn.setAttribute("aria-label", idleLabel);
+    lock.forEach((el) => el && (el.disabled = false));
+  }
+}
+
+// repetición espaciada (Leitner)
+const BOX_DAYS = [0, 1, 3, 7, 14, 30];
+function addCard(front, back, note = "") {
+  if (S.deck.some((c) => c.front === front)) return;
+  S.deck.push({ front, back, note, box: 0, due: today() });
+}
+const dueCards = () => S.deck.filter((c) => c.due <= today());
+
+// ---------- resultados y utilidades de texto ----------
+function addResult(r) { S.results.push({ date: today(), week: currentWeek() + 1, ...r }); save(); }
+const myLevel = () => (verdict(S).ready ? "Listo para postular" : S.placement?.level || "Sin test aún");
+// texto de la IA con `código`, **negrita** y bloques ``` → HTML seguro
+function md(t) {
+  return esc(t || "").split(/```[\w-]*\n?/).map((part, i) => (i % 2 ? `<pre class="code"><code>${part.replace(/\n$/, "")}</code></pre>`
+    : part.split(/\n{2,}/).filter((p) => p.trim()).map((p) => `<p>${p.replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/\n/g, "<br>")}</p>`).join(""))).join("");
+}
+const pre = (code) => `<pre class="code"><code>${esc(code)}</code></pre>`;
+const spin = (t) => `<p class="status muted" role="status"><span class="spinner" aria-hidden="true"></span>${t}</p>`;
+const weekFocus = (w = currentWeek()) => WEEKS[w].focus.map((id) => AREA[id]);
+// el área más floja (o sin datos) entre las candidatas: el plan insiste donde más falta
+const weakest = (list) => [...list].sort((a, b) => (readiness(S, a.id)?.pct ?? -1) - (readiness(S, b.id)?.pct ?? -1))[0];
+const CODABLE = AREAS.filter((a) => ["js", "react", "redux"].includes(a.kind));
+const areaOptions = (list, sel) => list.map((a) => `<option value="${a.id}" ${a.id === sel ? "selected" : ""}>${esc(a.label)}</option>`).join("");
+
+// ---------- sandbox: ejecuta código + tests en un iframe aislado (public/sandbox.html) ----------
+// un iframe nuevo por ejecución: nada queda de la anterior. Si no termina en `ms`, se elimina
+function runSandbox(code, tests, ms = 15000) {
+  return new Promise((resolve) => {
+    const f = document.createElement("iframe");
+    f.className = "sandbox"; f.setAttribute("sandbox", "allow-scripts"); f.setAttribute("aria-hidden", "true"); f.tabIndex = -1; f.title = "Ejecución de tests";
+    let timer;
+    const end = (out) => { clearTimeout(timer); removeEventListener("message", on); f.remove(); resolve(out); };
+    const on = (ev) => {
+      if (ev.source !== f.contentWindow) return;
+      if (ev.data?.type === "ready") { clearTimeout(timer); f.contentWindow.postMessage({ code, tests }, "*"); timer = setTimeout(() => end({ timeout: true }), ms); }
+      else if (ev.data?.type === "result") end(ev.data);
+    };
+    addEventListener("message", on);
+    timer = setTimeout(() => end({ timeout: true }), ms + 10000); // no llegó a cargar
+    f.src = "sandbox.html";
+    document.body.append(f);
+  });
+}
+const tally = (r) => { const res = r.results || []; return { passed: res.filter((x) => x.ok).length, total: res.length, error: r.timeout ? "timeout" : r.compileError || res.find((x) => !x.ok)?.error }; };
+function testsHTML(r) {
+  if (r.timeout) return `<p class="status error">Los tests no terminaron a tiempo: ¿hay un bucle infinito o una promesa que nunca se resuelve?</p>`;
+  if (r.compileError) return `<p class="status error">Tu código no se pudo ejecutar:</p>${pre(r.compileError)}`;
+  const t = tally(r);
+  return `<p class="${t.passed === t.total ? "good" : "error"}" role="status"><strong>${t.passed} de ${t.total} tests pasan.</strong></p>
+    <ul class="tests">${r.results.map((x) => `<li class="${x.ok ? "t-ok" : "t-bad"}">${esc(x.name)}${x.ok ? "" : `<pre>${esc(x.error)}</pre>`}</li>`).join("")}</ul>
+    ${r.logs?.length ? `<details><summary>console.log (${r.logs.length})</summary>${pre(r.logs.join("\n"))}</details>` : ""}`;
+}
+// pide un ejercicio y solo lo acepta si la solución de referencia pasa sus tests y el código inicial no
+async function makeExercise(body, onTry) {
+  let retry;
+  for (let i = 1; i <= 3; i++) {
+    onTry?.(i);
+    const x = await api("/api/exercise", { ...body, retry, avoid: (S.seenEx || []).slice(-15) });
+    const ok = tally(await runSandbox(x.solution, x.tests)), bad = tally(await runSandbox(x.starter, x.tests));
+    if (ok.total >= 3 && ok.passed === ok.total && bad.passed < bad.total) {
+      S.seenEx = [...(S.seenEx || []), x.title].slice(-40); save();
+      return x;
+    }
+    retry = ok.total < 3 ? "it had fewer than 3 tests" : ok.passed < ok.total ? `the reference solution failed a test: ${String(ok.error).slice(0, 300)}` : "the starter code already passed all the tests";
+    console.warn("Ejercicio descartado:", retry);
+  }
+  throw new Error("No conseguí un ejercicio válido (la solución de referencia no pasaba sus propios tests). Prueba otra vez.");
+}
+
+// ---------- vistas ----------
+const views = { plan, theory, code, interview, project, review, test, settings };
+function go(name) {
+  document.querySelectorAll("nav button").forEach((b) => b.toggleAttribute("aria-current", false));
+  document.querySelector(`nav button[data-view="${name}"]`).setAttribute("aria-current", "page");
+  stopAudio(); listenOnce.cancel?.(); // no dejar el micrófono abierto al cambiar de sección
+  views[name]($("#view"));
+  sideStats();
+  $("#view").focus();
+  location.hash = name;
+}
+document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => go(b.dataset.view)));
+
+function weekProgress(w) {
+  let done = 0;
+  for (let d = (w - off()) * 7; d < (w - off()) * 7 + 7; d++) done += Object.keys(S.days[`d${d}`] || {}).length;
+  return Math.round((100 * done) / (7 * DAILY.length));
+}
+
+// ---------- sesión de hoy ----------
+const WHY = {
+  theory: "Preguntas como las de un test técnico o una entrevista, de las áreas de la semana",
+  code: "Un ejercicio con tests automáticos y code review de la IA",
+  interview: "Preguntas de entrevista por voz, en inglés, y su evaluación",
+  review: "Las tarjetas que tocan hoy (tus fallos y lecciones)",
+  project: "Avanza el hito de la semana de tu proyecto de portafolio",
+};
+// con 14 días de resultados, 5 min pasan de lo más fuerte (teoría, código o entrevista) a lo más flojo
+const recentAvg = (kind) => {
+  const from = Date.parse(today()) - 14 * 864e5, v = S.results.filter((e) => e.kind === kind && Date.parse(e.date) >= from).map((e) => e.score);
+  return v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : null;
+};
+const SKILLS = [{ id: "theory", label: "Teoría" }, { id: "code", label: "Código" }, { id: "interview", label: "Entrevista" }];
+function adapt() {
+  if (S.adapt === false) return null;
+  const have = SKILLS.map((k) => ({ ...k, avg: recentAvg(k.id) })).filter((k) => k.avg != null).sort((a, b) => a.avg - b.avg);
+  const weak = have[0], strong = have.at(-1);
+  if (have.length < 2 || strong.avg - weak.avg < 10) return null;
+  return { weak, strong };
+}
+const daily = () => { const a = adapt(); return DAILY.map((t) => ({ ...t, min: t.min + (a ? (t.id === a.weak.id ? 5 : t.id === a.strong.id ? -5 : 0) : 0) })); };
+const dayDone = (k) => DAILY.every((t) => S.days[k]?.[t.id]);
+function streak() {
+  let n = 0, d = dayIndex();
+  if (!dayDone(`d${d}`)) d--; // hoy aún cuenta si no has terminado
+  while (d >= 0 && dayDone(`d${d}`)) { n++; d--; }
+  return n;
+}
+function todayHTML() {
+  const done = S.days[dayKey()] || {}, tasks = daily(), next = tasks.find((t) => !done[t.id]);
+  const left = tasks.filter((t) => !done[t.id]).reduce((a, t) => a + t.min, 0);
+  const wkStart = Math.floor(dayIndex() / 7) * 7, missed = [];
+  for (let d = wkStart; d < dayIndex(); d++) if (!dayDone(`d${d}`)) missed.push(d - wkStart + 1);
+  const n = streak(), a = adapt(), sum = weekSummary(S), focus = weakest(weekFocus());
+  return `<section class="card" id="today">
+    <h2>Hoy · día ${Math.min(dayIndex() + 1, DAYS - off() * 7)} de ${DAYS - off() * 7}</h2>
+    <p class="muted">${next ? `Te quedan unos <strong>${left} min</strong>. Hazlo en este orden:` : "¡Sesión de hoy completa! Mañana sigue."}
+      ${n > 1 ? ` · ${ICON.flame} ${n} días seguidos` : ""}</p>
+    ${!S.placement ? `<p class="adapt">${ICON.target} <span>Aún no has hecho el <a href="#test" data-go-test>test inicial</a>: así el plan empieza en la semana que te corresponde.</span></p>` : ""}
+    <ol class="today">${tasks.map((t) => `<li class="${done[t.id] ? "t-done" : t === next ? "t-next" : ""}">
+      <span class="t-check" aria-hidden="true">${done[t.id] ? "✓" : ""}</span>
+      <span class="t-body"><strong>${t.label}</strong> · ${t.min} min<br><span class="muted">${WHY[t.id]}</span></span>
+      ${done[t.id] ? `<span class="muted">Hecho</span>` : `<button class="${t === next ? "primary" : "secondary"}" data-go="${t.id === "theory" ? "theory" : t.id}">${t === next ? "Empezar" : "Ir"}</button>`}
+    </li>`).join("")}</ol>
+    <p class="muted">Foco de hoy: <strong>${esc(focus.label)}</strong>${readiness(S, focus.id) ? ` (preparación ${readiness(S, focus.id).pct})` : ""}, la más floja de las áreas de esta semana.</p>
+    ${[0, 1].includes(new Date().getDay()) && sum.practiced ? `<p class="muted">Tu semana: ${esc(summaryText(sum))} <a href="#plan" data-go-sum>Ver resumen →</a></p>` : ""}
+    ${a ? `<p class="adapt">${ICON.target} <span>Ajustado a tus resultados de los últimos 14 días: <strong>+5 min de ${a.weak.label}</strong> (media ${a.weak.avg}) y 5 min menos de ${a.strong.label} (${a.strong.avg}). Se puede desactivar en Ajustes.</span></p>` : ""}
+    ${currentWeek() >= 5 ? `<p class="muted">Recta final: haz un <a href="#interview" data-go-mock>simulacro de entrevista completo</a> una vez por semana.</p>` : ""}
+    ${missed.length ? `<p class="status error">Esta semana te faltó completar el día ${missed.join(", ")}. Para no retrasarte, haz hoy un ejercicio de código extra o recupera el fin de semana.</p>` : ""}
+  </section>`;
+}
+function reminderHTML() {
+  const r = S.reminder || {};
+  return `<section class="card">
+    <h2>Recordatorio diario</h2>
+    <p class="muted">Un aviso del Mac a tu hora si aún no has hecho la sesión del día. Con el recordatorio activo, cerrar la ventana deja Dev Coach en segundo plano; ⌘Q la cierra del todo.</p>
+    <div class="row">
+      <label class="row"><input type="checkbox" id="rem-on" ${r.on ? "checked" : ""}> Avisarme a las</label>
+      <input type="time" id="rem-time" value="${esc(r.time || "19:00")}" style="width:auto">
+    </div>
+    <label class="row" style="margin-top:8px"><input type="checkbox" id="rem-login" ${r.atLogin ? "checked" : ""} ${r.on ? "" : "disabled"}> Abrir Dev Coach en segundo plano al encender el Mac (para que el aviso llegue aunque no la abras)</label>
+    <p class="status" id="rem-st" role="status"></p>
+  </section>`;
+}
+
+let planTab = "weeks"; // pestaña abierta en Plan: weeks | progress | week
+function plan(el) {
+  const w = WEEKS[selWeek];
+  const TABS = [["weeks", "Plan de 8 semanas"], ["progress", "Progreso"], ["week", `Semana ${selWeek + 1}`]];
+  const panel = (id) => `role="tabpanel" id="tp-${id}" aria-labelledby="tab-${id}" tabindex="0" ${planTab === id ? "" : "hidden"}`;
+  el.innerHTML = `
+    ${todayHTML()}
+    <div class="tabs" role="tablist" aria-label="Plan">${TABS.map(([id, label]) =>
+      `<button role="tab" id="tab-${id}" aria-controls="tp-${id}" aria-selected="${planTab === id}" tabindex="${planTab === id ? 0 : -1}" data-tab="${id}">${esc(label)}</button>`).join("")}</div>
+    <section class="card" ${panel("weeks")}>
+      <h2>Tu plan de 8 semanas</h2>
+      <p class="muted">Semana ${currentWeek() + 1} de ${WEEKS.length} · unos 75 minutos al día: ${daily().map((t) => `${t.label} ${t.min}′`).join(" · ")}.
+        Objetivo: ${S.job ? `la oferta «${esc(S.job.title)}»` : "la oferta de Junior React Developer de referencia"} (<a href="#test" data-go-test>cambiar</a>).</p>
+      ${S.placement ? `<p>Test inicial (${esc(S.placement.date)}): <strong>${esc(S.placement.level)}</strong> · inglés ${esc(S.placement.english_cefr)} → empezaste en la semana ${off() + 1}.</p>`
+        : `<p><button class="primary" id="gotest">Haz el test inicial (25 min)</button> <span class="muted">para empezar en la semana que te corresponde.</span></p>`}
+      <div class="weeks">${WEEKS.map((wk, i) => `
+        <button class="week" data-w="${i}" aria-pressed="${i === selWeek}">
+          <strong>Semana ${i + 1}</strong><br><span class="muted">${esc(wk.theme)}</span>
+          <div class="bar" aria-hidden="true"><span style="width:${weekProgress(i)}%"></span></div>
+          <span class="visually-hidden" style="position:absolute;left:-9999px">${weekProgress(i)}% hecho</span>
+        </button>`).join("")}</div>
+      <p class="muted" style="margin-top:12px">Pulsa una semana para ver su contenido, su hito del proyecto y su registro diario.</p>
+    </section>
+    <div ${panel("progress")}>${readyHTML()}${summaryHTML()}</div>
+    <section class="card" ${panel("week")}>
+      <h2>Semana ${selWeek + 1}: ${esc(w.theme)}</h2>
+      <p><strong>Áreas:</strong> ${w.focus.map((id) => esc(AREA[id].label)).join(" · ")}</p>
+      <p><strong>Temas:</strong> ${esc(w.topics)}</p>
+      <p><strong>Preguntas de entrevista:</strong></p><ul class="clean">${w.interview.map((s) => `<li lang="en">${esc(s)}</li>`).join("")}</ul>
+      <p><strong>Proyecto · ${esc(w.milestone.title)}:</strong></p><ul class="clean">${w.milestone.tasks.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
+      <h3>Registro diario</h3>
+      <div class="table-wrap"><table><thead><tr><th scope="col">Tarea</th>${[1, 2, 3, 4, 5, 6, 7].map((d) => `<th scope="col">D${d}</th>`).join("")}</tr></thead><tbody>
+      ${DAILY.map((t) => `<tr><th scope="row">${t.label}</th>${[0, 1, 2, 3, 4, 5, 6].map((d) => {
+        const k = `d${(selWeek - off()) * 7 + d}`;
+        return `<td><input type="checkbox" data-k="${k}" data-t="${t.id}" ${S.days[k]?.[t.id] ? "checked" : ""} aria-label="${t.label}, día ${d + 1}"></td>`;
+      }).join("")}</tr>`).join("")}
+      </tbody></table></div>
+    </section>`;
+  $("#gotest")?.addEventListener("click", () => go("test"));
+  el.querySelectorAll("[data-go-test]").forEach((a) => a.onclick = (e) => { e.preventDefault(); go("test"); });
+  const wireToday = () => {
+    el.querySelectorAll("#today [data-go]").forEach((b) => b.onclick = () => go(b.dataset.go));
+    el.querySelector("#today [data-go-test]")?.addEventListener("click", (e) => { e.preventDefault(); go("test"); });
+    el.querySelector("#today [data-go-mock]")?.addEventListener("click", (e) => { e.preventDefault(); interviewMode = "mock"; go("interview"); });
+    el.querySelector("#today [data-go-sum]")?.addEventListener("click", (e) => { e.preventDefault(); planTab = "progress"; plan(el); $("#tab-progress").focus(); });
+  };
+  wireToday();
+  el.querySelectorAll(".week").forEach((b) => b.onclick = () => { selWeek = +b.dataset.w; planTab = "week"; plan(el); $("#tab-week").focus(); });
+  // pestañas accesibles: clic o flechas ← →
+  const tabs = [...el.querySelectorAll("[role=tab]")];
+  const pick = (t) => {
+    planTab = t.dataset.tab;
+    tabs.forEach((x) => { const on = x === t; x.setAttribute("aria-selected", on); x.tabIndex = on ? 0 : -1; $("#tp-" + x.dataset.tab).hidden = !on; });
+    t.focus();
+  };
+  tabs.forEach((t, i) => {
+    t.onclick = () => pick(t);
+    t.onkeydown = (e) => {
+      const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (d) { e.preventDefault(); pick(tabs[(i + d + tabs.length) % tabs.length]); }
+      else if (e.key === "Home") { e.preventDefault(); pick(tabs[0]); } else if (e.key === "End") { e.preventDefault(); pick(tabs.at(-1)); }
+    };
+  });
+  el.querySelectorAll("input[type=checkbox]").forEach((c) => c.onchange = () => {
+    S.days[c.dataset.k] = { ...(S.days[c.dataset.k] || {}) };
+    if (c.checked) S.days[c.dataset.k][c.dataset.t] = true; else delete S.days[c.dataset.k][c.dataset.t];
+    save(); $("#today").outerHTML = todayHTML(); wireToday();
+  });
+}
+
+// ---------- progreso: preparación por requisito del puesto y veredicto ----------
+function readyHTML() {
+  const W = weights(S), v = verdict(S);
+  const rows = AREAS.filter((a) => W[a.id] > 0).sort((a, b) => W[b.id] - W[a.id]);
+  return `<section class="card" id="ready">
+    <h2>¿Listo para postular?</h2>
+    <div class="ready${v.ready ? " yes" : ""}" role="status">${v.ready
+      ? `<strong>Sí: cumples lo que pide el puesto.</strong> Postula ya y sigue con un simulacro por semana.`
+      : `<strong>Aún no: ${v.done} de ${v.of} requisitos importantes listos.</strong> Para estar listo: cada área ★★ o ★★★ en 70 o más (con 2 resultados como mínimo), media de tus 2 últimas entrevistas en 70 o más${v.interview != null ? ` (ahora ${v.interview})` : ""} y la última revisión del proyecto en 70 o más${v.project != null ? ` (ahora ${v.project})` : ""}.`}</div>
+    <h3>Preparación por requisito</h3>
+    <p class="muted">De 0 a 100, a partir de tus últimos resultados en teoría, código, entrevistas, proyecto y test. ★ indica cuánto pesa en ${S.job ? `«${esc(S.job.title)}»` : "la oferta de referencia"}.</p>
+    <ul class="amap">${rows.map((a) => { const r = readiness(S, a.id), p = r?.pct ?? 0;
+      return `<li><span class="w${W[a.id]}">${esc(a.label)}</span>
+        <span class="crit-bar ${r ? (p >= 70 ? "ok" : p < 50 ? "low" : "") : ""}" role="img" aria-label="${esc(a.label)}: ${r ? `${p} de 100` : "sin datos"}"><i style="width:${p}%"></i></span>
+        <b>${r ? p : "—"}</b></li>`; }).join("")}</ul>
+    ${S.job?.extras?.length ? `<p class="muted">La oferta también pide (fuera del plan): ${S.job.extras.map(esc).join(" · ")}.</p>` : ""}
+  </section>`;
+}
+// ---------- resumen semanal: últimos 7 días frente a los 7 anteriores ----------
+function summaryHTML() {
+  const sum = weekSummary(S);
+  const change = (k) => (k.cur == null || k.prev == null ? `<span class="muted">—</span>`
+    : k.cur === k.prev ? `<span class="muted">= igual</span>`
+    : `<span class="${k.cur > k.prev ? "good" : "error"}">${k.cur > k.prev ? "▲" : "▼"}${summaryDelta(k).replace(/[()]/g, "")}</span>`);
+  return `<section class="card" id="week-sum"><h2>Tu semana</h2>
+    <p class="muted">Últimos 7 días comparados con los 7 anteriores.</p>
+    <div class="sum-grid">
+      <div class="sum-tile"><b>${sum.full} de ${sum.days || 7}</b><span>días con la sesión completa</span></div>
+      <div class="sum-tile"><b>${sum.practiced}</b><span>días con algo de práctica</span></div>
+    </div>
+    <div class="table-wrap"><table><thead><tr><th scope="col">Práctica</th><th scope="col">Esta semana</th><th scope="col">Anterior</th><th scope="col">Cambio</th></tr></thead><tbody>
+      ${sum.skills.map((k) => `<tr><th scope="row">${k.label}</th><td>${k.cur ?? "—"}${k.n ? ` <span class="muted">(${k.n})</span>` : ""}</td><td>${k.prev ?? "—"}</td><td>${change(k)}</td></tr>`).join("")}
+    </tbody></table></div>
+    ${sum.focus ? `<p class="adapt">${ICON.target} <span>Enfoque para los próximos días: <strong>${esc(sum.focus.label)}</strong>, porque ${esc(sum.focus.why)}.</span></p>` : ""}
+  </section>`;
+}
+
+// ---------- cuestionario (Teoría y test inicial) ----------
+// muestra las preguntas, corrige (opción múltiple aquí, respuestas cortas con la IA) y devuelve cada resultado con su nota 0-100
+function quizUI(box, questions, { title, submitText = "Corregir", onDone }) {
+  const picked = {};
+  box.innerHTML = `<section class="card"><h2>${esc(title)}</h2>
+    <p class="muted">${questions.length} preguntas. Las de respuesta corta, contéstalas en inglés como en una entrevista (1-3 frases); se valora la idea, no el inglés.</p>
+    <ol class="clean" id="qs">${questions.map((q, i) => `<li style="margin:18px 0">
+      <p><strong lang="en">${esc(q.question)}</strong> <span class="muted">· ${esc(AREA[q.area]?.label || q.area)}</span></p>
+      ${q.code ? pre(q.code) : ""}
+      ${q.kind === "mc" ? `<div role="group" aria-label="Opciones de la pregunta ${i + 1}">${q.options.map((o, j) => `<button class="secondary opt" data-q="${i}" data-o="${j}" aria-pressed="false" lang="en">${esc(o)}</button>`).join("")}</div>`
+        : `<label class="muted" for="sa${i}">Tu respuesta</label><textarea id="sa${i}" rows="3" lang="en"></textarea>`}
+      <div class="q-fb" id="fb${i}"></div></li>`).join("")}</ol>
+    <button class="primary" id="grade">${submitText}</button><div id="q-st"></div></section>`;
+  box.querySelectorAll(".opt").forEach((b) => b.onclick = () => {
+    picked[b.dataset.q] = +b.dataset.o;
+    box.querySelectorAll(`.opt[data-q="${b.dataset.q}"]`).forEach((x) => x.setAttribute("aria-pressed", x === b));
+  });
+  $("#grade", box).onclick = async () => {
+    const blank = questions.findIndex((q, i) => (q.kind === "mc" ? picked[i] == null : !$(`#sa${i}`, box).value.trim()));
+    if (blank >= 0 && !confirm(`La pregunta ${blank + 1} (y quizá otras) está sin responder; contará como fallo. ¿Corregir igualmente?`)) return;
+    const btn = $("#grade", box); btn.disabled = true;
+    const st = $("#q-st", box); st.innerHTML = spin("Corrigiendo…");
+    const shorts = questions.map((q, i) => ({ q, i })).filter((x) => x.q.kind !== "mc");
+    let graded = [];
+    try {
+      if (shorts.length) graded = (await api("/api/theory/grade", { items: shorts.map(({ q, i }) => ({ question: q.question, code: q.code, model_answer: q.model_answer, answer: $(`#sa${i}`, box).value })) })).results;
+    } catch (e) { st.innerHTML = `<p class="status error">${esc(e.message)}</p>`; btn.disabled = false; return; }
+    const out = questions.map((q, i) => {
+      if (q.kind === "mc") return { q, score: picked[i] === q.answer_index ? 100 : 0, answer: q.options[picked[i]] ?? "" };
+      const g = graded[shorts.findIndex((x) => x.i === i)] || { score: 0, feedback_es: "" };
+      return { q, score: g.score, feedback: g.feedback_es, answer: $(`#sa${i}`, box).value };
+    });
+    out.forEach((r, i) => {
+      box.querySelectorAll(`.opt[data-q="${i}"]`).forEach((b) => {
+        b.disabled = true;
+        if (+b.dataset.o === r.q.answer_index) b.classList.add("correct"); else if (+b.dataset.o === picked[i]) b.classList.add("wrong");
+      });
+      const ta = $(`#sa${i}`, box); if (ta) ta.readOnly = true;
+      $(`#fb${i}`, box).innerHTML = `<p class="${r.score >= 70 ? "good" : "error"}"><strong>${r.q.kind === "mc" ? (r.score ? "Correcta" : "Incorrecta") : `${r.score}/100`}</strong>${r.feedback ? ` · ${esc(r.feedback)}` : ""}</p>
+        <p>${esc(r.q.explanation_es)}</p>${r.q.kind !== "mc" ? `<p class="muted">Respuesta modelo: <span lang="en">${esc(r.q.model_answer)}</span></p>` : ""}`;
+      // lo que fallas vuelve en Repaso
+      if (r.score < 70) addCard(`${r.q.question}${r.q.code ? `\n\n${r.q.code}` : ""}`, r.q.model_answer, r.q.explanation_es);
+    });
+    S.seenQ = [...(S.seenQ || []), ...questions.map((q) => q.question)].slice(-80); save();
+    btn.hidden = true; st.innerHTML = "";
+    onDone(out, st);
+  };
+}
+// nota media por área de un cuestionario corregido
+function byArea(out) {
+  const m = {};
+  out.forEach((r) => { (m[r.q.area] ||= { sum: 0, of: 0, ok: 0 }); m[r.q.area].sum += r.score; m[r.q.area].of++; if (r.score >= 70) m[r.q.area].ok++; });
+  return Object.entries(m).map(([id, v]) => ({ id, label: AREA[id]?.label || id, pct: Math.round(v.sum / v.of), ok: v.ok, of: v.of }));
+}
+
+// ---------- Teoría ----------
+function theory(el) {
+  const focus = weekFocus(), W = weights(S);
+  const all = AREAS.filter((a) => a.id !== "english" && W[a.id] > 0);
+  el.innerHTML = `<section class="card"><h2>Teoría · semana ${currentWeek() + 1}</h2>
+    <p class="muted">Preguntas como las de un test técnico o una primera entrevista: predecir qué imprime un código, encontrar el bug, elegir el enfoque correcto o explicar un concepto. Lo que falles pasa a Repaso.</p>
+    <label for="t-area">Áreas</label>
+    <select id="t-area"><option value="">Las de esta semana (${focus.map((a) => esc(a.label)).join(", ")}) + tu área más floja</option>${areaOptions(all, "")}</select>
+    <div class="row" style="margin-top:12px"><button class="primary" id="t-go">${S.cur?.theory ? "Nuevas preguntas" : "Generar 6 preguntas"}</button>
+      ${S.cur?.theory ? `<button class="secondary" id="t-resume">Seguir con las preguntas pendientes</button>` : ""}</div>
+    <div id="t-st"></div></section><div id="t-quiz"></div>`;
+  const show = (questions) => quizUI($("#t-quiz"), questions, {
+    title: "Preguntas",
+    onDone: (out, st) => {
+      delete S.cur.theory;
+      byArea(out).forEach((a) => addResult({ kind: "theory", area: a.id, score: a.pct }));
+      markDone("theory");
+      const pct = Math.round(out.reduce((t, r) => t + r.score, 0) / out.length);
+      st.innerHTML = `<div class="ring-row" style="margin-top:16px">${ring(pct, "Teoría")}<div><p>${byArea(out).map((a) => `${esc(a.label)}: <strong>${a.pct}</strong>`).join(" · ")}</p>
+        <p class="muted">${out.filter((r) => r.score < 70).length} preguntas pasaron a Repaso.</p>
+        <div class="row"><button class="primary" id="t-more">Otra tanda</button><button class="secondary" id="t-plan">Volver a Hoy</button></div></div></div>`;
+      $("#t-more").onclick = () => { theory(el); $("#t-go").click(); };
+      $("#t-plan").onclick = () => go("plan");
+      announce(`Teoría: ${pct} de 100`);
+    },
+  });
+  $("#t-resume")?.addEventListener("click", () => show(S.cur.theory));
+  $("#t-go").onclick = async () => {
+    const id = $("#t-area").value, st = $("#t-st"), b = $("#t-go");
+    const areas = id ? [id] : [...new Set([...focus.map((a) => a.id), weakest(all).id])];
+    const weakNotes = S.deck.filter((c) => c.box === 0).slice(-5).map((c) => c.front.split("\n")[0]).join(" | ");
+    b.disabled = true; st.innerHTML = spin("Preparando preguntas…");
+    try {
+      const { questions } = await api("/api/quiz", { areas, n: 6, topics: id ? "" : WEEKS[currentWeek()].topics, level: S.placement?.level || "junior", weak: weakNotes, avoid: S.seenQ || [] });
+      S.cur = { ...(S.cur || {}), theory: questions }; save();
+      st.innerHTML = ""; show(questions); $("#t-quiz h2").scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) { st.innerHTML = `<p class="status error">${esc(e.message)}</p>`; }
+    b.disabled = false;
+  };
+}
+
+// ---------- ejercicio de código (Código y test inicial) ----------
+// x: { title, area, prompt_es, starter, tests, solution, hints_es }. onDone({ passed, total, score, code, gaveUp, review })
+function exerciseUI(box, x, { draft, onDraft, review = true, onDone }) {
+  let hints = 0, gaveUp = false, last = null;
+  box.innerHTML = `<section class="card"><h2 lang="en">${esc(x.title)}</h2><p class="muted">${esc(AREA[x.area]?.label || "")}</p>
+    <div class="prose">${md(x.prompt_es)}</div>
+    <details><summary>Ver los tests</summary>${pre(x.tests)}</details>
+    <div id="ed" style="margin:12px 0"></div>
+    <div class="row"><button class="primary" id="run">Ejecutar tests</button><span class="muted">⌘/Ctrl + Enter</span>
+      <button class="secondary" id="hint">Pista (${x.hints_es.length})</button><button class="secondary" id="giveup">Ver la solución</button></div>
+    <div id="hints"></div><div id="out" aria-live="polite"></div><div id="rv"></div></section>`;
+  const ed = createEditor($("#ed", box), draft ?? x.starter, { label: `Código: ${x.title}`, onRun: () => $("#run", box).click(), onChange: onDraft });
+  $("#hint", box).onclick = () => {
+    if (hints >= x.hints_es.length) return;
+    $("#hints", box).insertAdjacentHTML("beforeend", `<p class="adapt">${ICON.target} <span>Pista ${hints + 1}: ${md(x.hints_es[hints]).replace(/^<p>|<\/p>$/g, "")}</span></p>`);
+    hints++; $("#hint", box).textContent = `Pista (${x.hints_es.length - hints})`; $("#hint", box).disabled = hints >= x.hints_es.length;
+  };
+  $("#giveup", box).onclick = () => {
+    if (!confirm("¿Ver la solución? El ejercicio contará como no resuelto (máximo 40 puntos). Antes de mirarla, prueba una pista.")) return;
+    gaveUp = true;
+    $("#hints", box).insertAdjacentHTML("beforeend", `<h3>Solución de referencia</h3>${pre(x.solution)}<p class="muted">Léela, cierra y escríbela tú de memoria: ejecuta los tests hasta que pasen.</p>`);
+    $("#giveup", box).disabled = true;
+  };
+  $("#run", box).onclick = async () => {
+    const b = $("#run", box); b.disabled = true;
+    $("#out", box).innerHTML = spin("Ejecutando tests…");
+    const code = ed.get(), r = await runSandbox(code, x.tests), t = tally(r);
+    b.disabled = false; last = { ...t, code };
+    $("#out", box).innerHTML = testsHTML(r);
+    if (t.total && t.passed === t.total) {
+      $("#out", box).insertAdjacentHTML("beforeend", review
+        ? `<div class="row"><button class="primary" id="cr">Pedir code review</button><span class="muted">Revisión como en un pull request: calidad, buenas prácticas y rendimiento.</span></div>`
+        : `<div class="row"><button class="primary" id="cr">Continuar</button></div>`);
+      $("#cr", box).onclick = () => (review ? doReview() : finish());
+    } else if (!review) {
+      $("#out", box).insertAdjacentHTML("beforeend", `<p><button class="secondary" id="cr">Entregar así</button></p>`);
+      $("#cr", box).onclick = () => finish();
+    }
+  };
+  const base = () => Math.max(0, 100 - hints * 5);
+  function finish(rv) {
+    const t = last || { passed: 0, total: 0, code: ed.get() };
+    const pct = t.total ? (100 * t.passed) / t.total : 0;
+    const score = Math.round(Math.min(gaveUp ? 40 : 100, rv ? Math.min(rv.score, base()) : pct * base() / 100));
+    onDone({ ...t, score, gaveUp, review: rv, prompt: x.prompt_es });
+  }
+  async function doReview() {
+    const box2 = $("#rv", box), b = $("#cr", box); b.disabled = true;
+    box2.innerHTML = spin("Revisando tu código…");
+    try {
+      const r = await api("/api/code/review", { prompt: x.prompt_es, tests: x.tests, code: last.code });
+      addCard(`Lección de «${x.title}»`, r.lesson_es, "Code review");
+      r.issues.filter((i) => ["blocker", "major"].includes(i.severity)).slice(0, 2).forEach((i) => addCard(i.code, i.suggestion, i.comment_es));
+      box2.innerHTML = `<h3>Code review</h3>
+        <div class="ring-row">${ring(r.score, "Calidad")}<div><p><strong>${r.verdict === "approve" ? "✓ Aprobado" : "Cambios solicitados"}</strong></p><p>${esc(r.summary_es)}</p></div></div>
+        ${r.good_es.length ? `<h3>Bien hecho</h3><ul class="clean">${r.good_es.map((g) => `<li>${esc(g)}</li>`).join("")}</ul>` : ""}
+        ${r.issues.length ? `<h3>Comentarios</h3><ul class="clean">${r.issues.map((i) => `<li><span class="sev sev-${i.severity}">${i.severity}</span> ${esc(i.comment_es)}${i.code ? pre(i.code) : ""}${i.suggestion ? `<p class="muted">Sugerencia:</p>${pre(i.suggestion)}` : ""}</li>`).join("")}</ul>` : ""}
+        <p><strong>Para recordar:</strong> ${esc(r.lesson_es)}</p>
+        <p class="muted">${r.verdict === "approve" ? "" : "Puedes aplicar los cambios, ejecutar los tests y pedir otra revisión. "}La lección y los comentarios importantes pasaron a Repaso.</p>
+        <div class="row"><button class="primary" id="cr-done">Terminar ejercicio</button>${r.verdict === "approve" ? "" : `<button class="secondary" id="cr-fix">Aplicar cambios</button>`}</div>`;
+      $("#cr-done", box).onclick = () => finish(r);
+      $("#cr-fix", box)?.addEventListener("click", () => { box2.innerHTML = ""; ed.focus(); });
+      box2.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) { box2.innerHTML = `<p class="status error">${esc(e.message)}</p>`; b.disabled = false; }
+  }
+  return ed;
+}
+
+// ---------- Código ----------
+function code(el) {
+  const focus = weekFocus().filter((a) => CODABLE.includes(a));
+  const def = weakest(focus.length ? focus : CODABLE.filter((a) => weights(S)[a.id] > 0));
+  const cur = S.cur?.code;
+  el.innerHTML = `<section class="card"><h2>Código · semana ${currentWeek() + 1}</h2>
+    <p class="muted">Un ejercicio como los de una prueba técnica. Tu código se ejecuta aquí mismo con tests automáticos (sin internet); cuando pasan todos, la IA te hace una code review. Cada pista resta 5 puntos.</p>
+    <label for="c-area">Área</label><select id="c-area">${areaOptions(CODABLE, def.id)}</select>
+    <div class="row" style="margin-top:12px"><button class="primary" id="c-go">Nuevo ejercicio</button></div>
+    <div id="c-st"></div></section><div id="c-ex"></div>`;
+  let draftTimer;
+  const show = (x, draft) => exerciseUI($("#c-ex"), x, {
+    draft,
+    onDraft: (t) => { clearTimeout(draftTimer); draftTimer = setTimeout(() => { if (S.cur?.code) { S.cur.code.draft = t; save(); } }, 800); },
+    onDone: (r) => {
+      clearTimeout(draftTimer); delete S.cur.code;
+      addResult({ kind: "code", area: x.area, score: r.score, title: x.title });
+      markDone("code");
+      $("#c-ex").innerHTML = `<section class="card"><h2>Ejercicio terminado</h2><div class="ring-row">${ring(r.score, "Código")}<div>
+        <p>${esc(x.title)} · ${r.passed}/${r.total} tests${r.gaveUp ? " · viste la solución" : ""}</p>
+        <div class="row"><button class="primary" id="c-more">Otro ejercicio</button><button class="secondary" id="c-plan">Volver a Hoy</button></div></div></div></section>`;
+      $("#c-more").onclick = () => { code(el); $("#c-go").click(); };
+      $("#c-plan").onclick = () => go("plan");
+      $("#c-more").focus();
+    },
+  });
+  if (cur) { show(cur.x, cur.draft); $("#c-st").innerHTML = `<p class="muted">Tienes este ejercicio a medias; tu código se guarda solo.</p>`; }
+  $("#c-go").onclick = async () => {
+    if (S.cur?.code && !confirm("¿Dejar el ejercicio actual y empezar otro?")) return;
+    const area = AREA[$("#c-area").value], st = $("#c-st"), b = $("#c-go");
+    b.disabled = true; $("#c-ex").innerHTML = "";
+    try {
+      const x = await makeExercise({ area: area.id, kind: area.kind, topics: WEEKS[currentWeek()].focus.includes(area.id) ? WEEKS[currentWeek()].topics : "", level: S.placement?.level || "junior" },
+        (i) => (st.innerHTML = spin(i === 1 ? "Generando el ejercicio y comprobando que sus tests funcionan…" : `Ese no pasó la comprobación; generando otro (intento ${i} de 3)…`)));
+      S.cur = { ...(S.cur || {}), code: { x } }; save();
+      st.innerHTML = ""; show(x); $("#c-ex h2").scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) { st.innerHTML = `<p class="status error">${esc(e.message)}</p>`; }
+    b.disabled = false;
+  };
+}
+
+// ---------- Entrevista técnica en inglés (voz) ----------
+let interviewMode = "week";
+function interview(el) {
+  const w = WEEKS[currentWeek()];
+  let history = [], topics = "", mock = false;
+  const level = S.results.filter((e) => e.kind === "interview").at(-1)?.cefr || S.placement?.english_cefr || "B1";
+  el.innerHTML = `
+    <section class="card">
+      <h2>Entrevista en inglés · semana ${currentWeek() + 1}</h2>
+      <p class="muted">Un entrevistador te hace preguntas técnicas y de experiencia en inglés, como en una primera entrevista para Junior React Developer. Al terminar, te evalúa lo técnico, la comunicación y el inglés, con respuestas modelo.</p>
+      <label for="iv-mode">Tipo</label>
+      <select id="iv-mode">
+        <option value="week">Práctica de la semana (10-15 min): ${esc(w.interview.join(" · "))}</option>
+        <option value="mock" ${interviewMode === "mock" ? "selected" : ""}>Simulacro completo (30 min)${currentWeek() >= 5 ? " · recomendado" : ""}</option>
+        <option value="custom">Otro tema (escríbelo)…</option>
+      </select>
+      <input type="text" id="iv-custom" placeholder="Por ejemplo: Redux Toolkit y asincronía, o mi proyecto" hidden>
+      <div class="row" style="margin-top:8px"><button class="primary" id="begin">Empezar</button>
+      <label class="row"><input type="checkbox" id="autoplay" checked> Leer en voz alta las preguntas</label></div>
+      <p class="muted">Consejo: pulsa <strong>Entrevista por voz</strong> para hablar sin tocar nada, como en una videollamada. Responde con ejemplos concretos de tus proyectos.</p>
+    </section>
+    <section class="card" id="room" hidden>
+      <div class="chat" id="chat" role="log" aria-label="Entrevista" lang="en"></div>
+      <div class="row" style="margin:8px 0">
+        <button class="primary" id="hands" aria-pressed="false">${ICON.headphones} Entrevista por voz</button>
+        <button class="secondary" id="done" hidden>Ya terminé de hablar</button>
+        <div class="meter" id="meter" hidden aria-hidden="true"><span></span></div>
+      </div>
+      <p class="status muted" id="st" role="status"></p>
+      <div class="row" id="manual">
+        <button class="mic" id="mic" aria-pressed="false" aria-label="Grabar respuesta">${ICON.mic}</button>
+        <div style="flex:1;min-width:200px"><label for="say" class="muted">Tu respuesta (dicta o escribe)</label><textarea id="say" rows="3" lang="en"></textarea></div>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="primary" id="send">Enviar</button>
+        <button class="secondary" id="end">Terminar y evaluar</button>
+      </div>
+    </section>
+    <section class="card" id="fb" hidden></section>`;
+  const st = $("#st"), chat = $("#chat"), say = $("#say");
+  $("#iv-mode").onchange = (e) => { interviewMode = e.target.value === "mock" ? "mock" : "week"; $("#iv-custom").hidden = e.target.value !== "custom"; };
+  const render = () => {
+    chat.innerHTML = history.map((m, i) => `<div class="msg ${m.role}">${esc(m.content)}${m.role === "assistant" ? ` <button class="secondary" data-i="${i}" aria-label="Escuchar este mensaje" style="min-height:32px;padding:2px 8px">▶</button>` : ""}</div>`).join("");
+    chat.querySelectorAll("button[data-i]").forEach((b) => b.onclick = () => speak(history[b.dataset.i].content));
+    chat.scrollTop = chat.scrollHeight;
+  };
+  let thinking = false, handsFree = false;
+  async function turn(forceVoice) {
+    thinking = true;
+    st.className = "status muted"; st.innerHTML = `<span class="spinner" aria-hidden="true"></span>Pensando…`;
+    $("#send").disabled = true;
+    let ok = true;
+    try {
+      const { reply } = await api("/api/chat", { topics, mock, level, history });
+      history.push({ role: "assistant", content: reply }); render();
+      st.textContent = forceVoice ? "Hablando…" : "";
+      if (forceVoice || $("#autoplay").checked) await speak(reply);
+    } catch (e) { ok = false; st.className = "status error"; st.textContent = e.message; }
+    $("#send").disabled = false;
+    thinking = false;
+    return ok;
+  }
+  // manos libres: escucha → detecta la pausa → transcribe → responde en voz alta → vuelve a escuchar
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const meter = $("#meter"), hands = $("#hands"), done = $("#done");
+  function setHands(on) {
+    handsFree = on;
+    hands.setAttribute("aria-pressed", String(on));
+    hands.innerHTML = on ? "■ Salir de la entrevista por voz" : `${ICON.headphones} Entrevista por voz`;
+    hands.className = on ? "secondary" : "primary";
+    $("#manual").hidden = on; $("#send").hidden = on;
+    if (!on) { done.hidden = true; meter.hidden = true; listenOnce.cancel?.(); stopAudio(); }
+  }
+  async function handsLoop() {
+    if (!SR && !CFG.transcribe) { st.className = "status error"; st.textContent = "La entrevista por voz necesita la clave de Gemini."; return setHands(false); }
+    let misses = 0;
+    while (handsFree) {
+      while (thinking && handsFree) await sleep(200);
+      if (!handsFree) break;
+      st.className = "status muted";
+      st.innerHTML = `<span class="rec-dot" aria-hidden="true"></span>Te escucho… responde y haz una pausa de 3 segundos al terminar`;
+      done.hidden = false; meter.hidden = false;
+      const processing = (ph) => {
+        if (ph !== "processing") return;
+        done.hidden = true; meter.hidden = true;
+        st.innerHTML = `<span class="spinner" aria-hidden="true"></span>Transcribiendo…`;
+      };
+      let text;
+      try {
+        // en una entrevista se piensa en voz alta: la pausa para cortar es más larga que en una charla
+        text = SR ? await listenOnce((x) => (say.value = x), processing, { auto: true })
+          : await recordAndTranscribe(processing, { autoStop: true, pause: 3000, onLevel: (v) => (meter.firstElementChild.style.width = `${Math.round(v * 100)}%`) });
+      } catch (e) {
+        done.hidden = true; meter.hidden = true;
+        if (!handsFree || e.cancelled) break;
+        if ((e.silent || /No se oyó/.test(e.message)) && ++misses < 2) { st.textContent = "No te oí. Te escucho otra vez…"; await sleep(800); continue; }
+        st.className = "status error"; st.textContent = e.silent ? "No te oí. Pulsa «Entrevista por voz» cuando quieras seguir." : e.message;
+        setHands(false); break;
+      }
+      done.hidden = true; meter.hidden = true;
+      if (!handsFree) break;
+      misses = 0;
+      if (!text?.trim()) continue;
+      history.push({ role: "user", content: text.trim() }); say.value = ""; render();
+      if (!(await turn(true))) { setHands(false); break; }
+    }
+  }
+  hands.onclick = () => { if (handsFree) return setHands(false); setHands(true); handsLoop(); };
+  done.onclick = () => listenOnce.stop?.();
+  $("#begin").onclick = () => {
+    const m = $("#iv-mode").value;
+    mock = m === "mock";
+    topics = m === "custom" ? $("#iv-custom").value.trim() : m === "week" ? `${w.theme}. Questions like: ${w.interview.join("; ")}` : "";
+    if (m === "custom" && !topics) return $("#iv-custom").focus();
+    history = []; render(); $("#room").hidden = false; $("#fb").hidden = true; turn();
+  };
+  $("#send").onclick = () => {
+    const t = say.value.trim(); if (!t) return say.focus();
+    history.push({ role: "user", content: t }); say.value = ""; render(); turn();
+  };
+  $("#mic").onclick = async (e) => {
+    const t = await micFlow(e.currentTarget, st, { onInterim: (x) => (say.value = x), lock: [$("#send"), $("#end")] });
+    if (t) { say.value = t; st.className = "status good"; st.textContent = "Listo. Revisa el texto y pulsa Enviar."; say.focus(); }
+  };
+  $("#end").onclick = async () => {
+    if (handsFree) setHands(false);
+    if (history.filter((m) => m.role === "user").length < 2) { st.className = "status error"; st.textContent = "Responde al menos dos preguntas antes de evaluar."; return; }
+    const fb = $("#fb"); fb.hidden = false; fb.innerHTML = spin("Evaluando tu entrevista…");
+    $("#end").disabled = true; fb.scrollIntoView({ behavior: "smooth", block: "start" });
+    try {
+      const r = await api("/api/interview/grade", { topics: mock ? "" : topics, history });
+      r.corrections.forEach((c) => addCard(c.original, c.corrected, c.explanation_es));
+      r.questions.filter((q) => /falt|incomplet|incorrect|vag|no respond/i.test(q.verdict_es)).slice(0, 3).forEach((q) => addCard(q.question, q.model_answer, "Respuesta modelo de entrevista"));
+      addResult({ kind: "interview", area: "english", score: r.score, technical: r.technical, communication: r.communication, cefr: r.english_cefr, areas: r.areas, mock });
+      markDone("interview");
+      fb.innerHTML = `
+        <h2>Evaluación</h2>
+        <div class="ring-row">${ring(r.score, "Global")}${ring(r.technical, "Técnica")}${ring(r.communication, "Comunicación")}
+          <div><p><span class="score">${esc(r.english_cefr)}</span> <span class="muted">inglés</span></p><p>¿Pasaría? <strong>${esc({ no: "No", "leaning no": "Probablemente no", "leaning yes": "Probablemente sí", yes: "Sí" }[r.hire_signal])}</strong></p></div></div>
+        <p>${esc(r.summary_es)}</p>
+        <h3>Pregunta por pregunta</h3>
+        <ul class="clean">${r.questions.map((q, i) => `<li><strong lang="en">${esc(q.question)}</strong><br>${esc(q.verdict_es)}<br>
+          <span class="muted">Respuesta modelo:</span> <span lang="en">${esc(q.model_answer)}</span> <button class="secondary" data-ma="${i}" aria-label="Escuchar la respuesta modelo" style="min-height:32px;padding:2px 8px">▶</button></li>`).join("")}</ul>
+        ${r.corrections.length ? `<h3>Tu inglés</h3><ul class="clean">${r.corrections.map((c) => `<li><s lang="en">${esc(c.original)}</s> → <strong lang="en">${esc(c.corrected)}</strong><br><span class="muted">${esc(c.explanation_es)}</span></li>`).join("")}</ul>` : ""}
+        <h3>Próximo foco</h3><p>${esc(r.next_focus_es)}</p>
+        <p class="muted">Las correcciones y las respuestas modelo de lo que te costó pasaron a Repaso. Practica las respuestas modelo en voz alta.</p>
+        <div class="row"><button class="primary" id="again">Seguir la entrevista</button><button class="secondary" id="fresh">Empezar otra</button></div>`;
+      fb.querySelectorAll("[data-ma]").forEach((b) => b.onclick = () => speak(r.questions[b.dataset.ma].model_answer));
+      $("#again").onclick = () => { $("#room").scrollIntoView({ behavior: "smooth", block: "end" }); say.focus(); };
+      $("#fresh").onclick = () => { fb.hidden = true; $("#room").hidden = true; history = []; el.scrollIntoView({ behavior: "smooth" }); $("#iv-mode").focus(); };
+      announce("Evaluación lista");
+      fb.querySelector("h2").scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) { fb.innerHTML = `<p class="status error">${esc(e.message)}</p>`; }
+    $("#end").disabled = false;
+  };
+}
+
+// ---------- Proyecto de portafolio: hitos semanales y revisión del repo de GitHub ----------
+// lee el repo público con la API de GitHub: árbol completo y los archivos que importan para revisar el hito
+async function readRepo(url) {
+  const m = String(url).trim().match(/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/|$)/);
+  if (!m) throw new Error("Pega la URL del repo, por ejemplo https://github.com/tu-usuario/monthly-requests");
+  const [, owner, repo] = m, gh = (p) => fetch(`https://api.github.com/repos/${owner}/${repo}${p}`, { headers: { accept: "application/vnd.github+json" } })
+    .then(async (r) => { if (r.ok) return r.json(); throw new Error(r.status === 404 ? "No encuentro ese repo. ¿Es público?" : r.status === 403 ? "GitHub limita las consultas sin cuenta (60 por hora). Prueba en un rato." : `GitHub: error ${r.status}`); });
+  const info = await gh(""), branch = info.default_branch;
+  const tree = (await gh(`/git/trees/${encodeURIComponent(branch)}?recursive=1`)).tree.filter((t) => t.type === "blob");
+  const skip = /(^|\/)(node_modules|dist|build|coverage|\.next|public\/assets)\/|package-lock\.json|yarn\.lock|pnpm-lock|\.(png|jpe?g|gif|svg|ico|webp|woff2?|ttf|map|lock)$/i;
+  const prio = (p) => (/^(package\.json|README\.md|vite\.config\.\w+|\.github\/workflows\/)/i.test(p) ? 0 : /^src\/(main|App|store)/.test(p) ? 1 : /^src\//.test(p) ? 2 : /test|spec/i.test(p) ? 2 : 3);
+  const want = tree.filter((t) => !skip.test(t.path) && t.size < 40000 && prio(t.path) < 3).sort((a, b) => prio(a.path) - prio(b.path) || a.path.localeCompare(b.path));
+  const files = []; let total = 0;
+  for (const t of want.slice(0, 45)) {
+    if (total > 80000) break;
+    const r = await fetch(`https://raw.githubusercontent.com/${owner}/${repo}/${encodeURIComponent(branch)}/${t.path.split("/").map(encodeURIComponent).join("/")}`);
+    if (!r.ok) continue;
+    const content = (await r.text()).slice(0, 12000); total += content.length;
+    files.push({ path: t.path, content });
+  }
+  return { tree: tree.filter((t) => !skip.test(t.path)).map((t) => t.path).join("\n"), files, name: `${owner}/${repo}` };
+}
+function project(el) {
+  const wk = selWeek, w = WEEKS[wk], P = (S.project ||= { repo: "", done: {}, reviews: {} }), done = P.done[wk] || [];
+  const rv = P.reviews[wk], todayDone = S.days[dayKey()]?.project;
+  el.innerHTML = `<section class="card"><h2>Proyecto de portafolio</h2>
+    <p class="muted"><strong>Monthly requests platform</strong>: una app para gestionar solicitudes mensuales (crear, filtrar, ver totales por mes) con React, Redux Toolkit y tests. Cubre lo que pide la oferta y es lo que enseñarás en las entrevistas. Cada semana tiene un hito.</p>
+    <label for="pj-w">Hito</label><select id="pj-w">${WEEKS.map((x, i) => `<option value="${i}" ${i === wk ? "selected" : ""}>Semana ${i + 1}: ${esc(x.milestone.title)}${P.reviews[i]?.approve ? " ✓" : ""}</option>`).join("")}</select>
+    <h3>${esc(w.milestone.title)}</h3>
+    <ul class="clean" style="list-style:none;padding:0">${w.milestone.tasks.map((t, i) => `<li><label class="row"><input type="checkbox" data-i="${i}" ${done[i] ? "checked" : ""}> ${esc(t)}</label></li>`).join("")}</ul>
+    <p><button class="${todayDone ? "secondary" : "primary"}" id="pj-today" ${todayDone ? "disabled" : ""}>${todayDone ? "Hoy ya avanzaste el proyecto ✓" : "Hoy avancé el proyecto (10 min o más)"}</button></p>
+  </section>
+  <section class="card"><h2>Revisión del hito</h2>
+    <p class="muted">Pega la URL de tu repo <strong>público</strong> de GitHub: la app lee los archivos principales (package.json, README y src/) y la IA revisa el hito como un pull request. Si el repo es privado, pega el código abajo.</p>
+    <label for="pj-repo">Repositorio</label><input type="text" id="pj-repo" value="${esc(P.repo)}" placeholder="https://github.com/tu-usuario/monthly-requests" spellcheck="false">
+    <details style="margin-top:8px"><summary>O pegar el código a mano</summary><textarea id="pj-paste" rows="8" spellcheck="false" placeholder="// src/App.jsx&#10;..."></textarea></details>
+    <div class="row" style="margin-top:12px"><button class="primary" id="pj-go">Revisar el hito</button></div>
+    <div id="pj-st"></div><div id="pj-rv">${rv ? reviewHTML(rv) : ""}</div></section>`;
+  $("#pj-w").onchange = (e) => { selWeek = +e.target.value; project(el); $("#pj-w").focus(); };
+  el.querySelectorAll("input[data-i]").forEach((c) => c.onchange = () => { (P.done[wk] ||= [])[+c.dataset.i] = c.checked; save(); });
+  $("#pj-today").onclick = () => { markDone("project"); project(el); toast("Anotado. ¡Sigue así!"); };
+  $("#pj-go").onclick = async () => {
+    const st = $("#pj-st"), b = $("#pj-go"), paste = $("#pj-paste").value.trim();
+    P.repo = $("#pj-repo").value.trim(); save();
+    b.disabled = true;
+    try {
+      st.innerHTML = spin(paste ? "Revisando…" : "Leyendo el repo en GitHub…");
+      const repo = paste ? { tree: "", files: [{ path: "(pegado)", content: paste.slice(0, 90000) }] } : await readRepo(P.repo);
+      if (!repo.files.length) throw new Error("No encontré archivos de código en el repo (¿está vacío?).");
+      st.innerHTML = spin(`Revisando ${repo.files.length} archivos…`);
+      const r = await api("/api/project/review", { milestone: w.milestone, tree: repo.tree, files: repo.files });
+      P.reviews[wk] = { ...r, date: today() };
+      P.done[wk] = r.checklist.map((c) => c.done);
+      r.issues.filter((i) => ["blocker", "major"].includes(i.severity)).slice(0, 2).forEach((i) => addCard(`${i.file}: ${i.comment_es}`, i.suggestion || i.comment_es, "Revisión del proyecto"));
+      addResult({ kind: "project", area: "react", score: r.score, milestone: wk + 1 });
+      markDone("project");
+      st.innerHTML = ""; project(el); $("#pj-rv").scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) { st.innerHTML = `<p class="status error">${esc(e.message)}</p>`; b.disabled = false; }
+  };
+}
+function reviewHTML(r) {
+  return `<h3>${r.approve ? "✓ Hito aprobado" : "Cambios solicitados"} <span class="muted">· ${esc(r.date || "")}</span></h3>
+    <div class="ring-row">${ring(r.score, "Hito")}<p style="flex:1">${esc(r.summary_es)}</p></div>
+    <ul class="tests">${r.checklist.map((c) => `<li class="${c.done ? "t-ok" : "t-bad"}">${esc(c.task)}<br><span class="muted">${esc(c.note_es)}</span></li>`).join("")}</ul>
+    ${r.issues.length ? `<h3>Comentarios</h3><ul class="clean">${r.issues.map((i) => `<li><span class="sev sev-${i.severity}">${i.severity}</span> <code>${esc(i.file)}</code> ${esc(i.comment_es)}${i.suggestion ? pre(i.suggestion) : ""}</li>`).join("")}</ul>` : ""}
+    ${r.next_es.length ? `<h3>Siguientes pasos</h3><ul class="clean">${r.next_es.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}`;
+}
+
+// ---------- Repaso (Leitner) ----------
+function review(el) {
+  const due = dueCards();
+  if (!due.length) {
+    el.innerHTML = `<section class="card"><h2>Repaso</h2><p>No hay tarjetas pendientes hoy. ${S.deck.length ? `Tienes ${S.deck.length} en total.` : "Se crean solas con tus fallos de teoría, las lecciones de las code reviews y las correcciones de las entrevistas."}</p></section>`;
+    if (S.deck.length) markDone("review");
+    return;
+  }
+  const c = due[0], multi = (t) => (/\n/.test(t) ? pre(t) : `<p style="font-size:20px">${esc(t)}</p>`);
+  el.innerHTML = `
+    <section class="card">
+      <h2>Repaso · ${due.length} pendientes</h2>
+      <p class="muted">${esc(c.note)}</p>
+      ${multi(c.front)}
+      <p class="muted">Respóndete en voz alta (en inglés si es una pregunta de entrevista) antes de mirar.</p>
+      <button class="primary" id="show">Mostrar respuesta</button>
+      <div id="back" hidden>
+        <div class="prose"><strong>${/\n/.test(c.back) ? pre(c.back) : esc(c.back)}</strong></div>
+        <div class="row" style="margin-top:12px">${/\n|[{};]/.test(c.back) ? "" : `<button class="secondary" id="play" aria-label="Escuchar la respuesta">▶</button>`}
+        <button class="secondary" id="no">No la sabía</button><button class="primary" id="yes">La sabía</button></div>
+      </div>
+    </section>`;
+  $("#show").onclick = () => { $("#back").hidden = false; $("#show").hidden = true; $("#yes").focus(); };
+  $("#play")?.addEventListener("click", () => speak(c.back));
+  const grade = (ok) => {
+    c.box = ok ? Math.min(c.box + 1, BOX_DAYS.length - 1) : 0;
+    const d = new Date(); d.setDate(d.getDate() + (ok ? BOX_DAYS[c.box] : 0));
+    c.due = ok ? d.toISOString().slice(0, 10) : today();
+    if (!ok) S.deck.push(S.deck.splice(S.deck.indexOf(c), 1)[0]); // al final de la cola de hoy
+    save(); review(el);
+  };
+  $("#yes").onclick = () => grade(true);
+  $("#no").onclick = () => grade(false);
+}
+
+// ---------- Test inicial y análisis de ofertas ----------
+const SPOKEN_Q = "Tell me about a React project you built or worked on: what did it do, how did you manage state, and what was one technical decision you made?";
+function test(el) {
+  const W = weights(S);
+  let step = 0, quizOut = [], codeRes = null, spoken = "", exP;
+  const areas = AREAS.filter((a) => a.id !== "english" && W[a.id] > 0);
+  function intro() {
+    {
+      const welcome = !S.placement;
+      el.innerHTML = `<section class="card"><h2>${welcome ? `Hola, ${esc(ME.name)}: primero, tu punto de partida` : "Test inicial"}</h2>
+        ${welcome ? `<p>Antes de empezar el plan, unos 25 minutos para saber qué dominas y qué te falta para el puesto. Así empiezas en la semana que te corresponde.</p>` : ""}
+        <p>Tres partes: <strong>teoría</strong> (2 preguntas de cada requisito: ${areas.length * 2} en total), <strong>un ejercicio de React</strong> con tests y <strong>una pregunta de entrevista en inglés</strong> (habla 1-2 minutos).</p>
+        <p class="muted">Responde sin buscar nada: el objetivo es medir, no acertar.${S.placement ? ` Último resultado: <strong>${esc(S.placement.level)}</strong> (${esc(S.placement.date)}). Repetirlo vuelve a fijar tu semana de inicio.` : ""}</p>
+        <div class="row"><button class="primary" id="go">Empezar el test</button>${welcome ? `<button class="secondary" id="skip">Ahora no, ir al plan</button>` : ""}</div><div id="st0"></div></section>
+        <section class="card"><h2>Analizar una oferta</h2>
+        <p>Pega la descripción de una oferta que te interese: la IA la traduce a los requisitos del plan, con su peso, y tu mapa de preparación y el veredicto «listo para postular» pasan a medirse contra ella.</p>
+        <p class="muted">Objetivo actual: <strong>${S.job ? esc(S.job.title) : "oferta de Junior React Developer de referencia"}</strong>${S.job ? ` (${esc(S.job.date)})` : ""}.</p>
+        <label for="job">Descripción de la oferta</label><textarea id="job" rows="8" spellcheck="false"></textarea>
+        <div class="row" style="margin-top:8px"><button class="primary" id="job-go">Analizar</button>${S.job ? `<button class="secondary" id="job-reset">Volver a la oferta de referencia</button>` : ""}</div>
+        <div id="job-out"></div></section>`;
+      $("#go").onclick = async () => {
+        const b = $("#go"); b.disabled = true; $("#st0").innerHTML = spin(`Preparando las ${areas.length * 2} preguntas…`);
+        // el ejercicio se prepara mientras respondes la teoría
+        exP = makeExercise({ area: "react", kind: "react", level: "junior" });
+        exP.catch(() => {});
+        try {
+          const { questions } = await api("/api/quiz", { areas: areas.map((a) => a.id), perArea: 2, n: areas.length * 2, level: "mixed: from basic to solid junior, to measure the level" });
+          step = 1; render(questions);
+        } catch (e) { $("#st0").innerHTML = `<p class="status error">${esc(e.message)}</p>`; b.disabled = false; }
+      };
+      $("#skip")?.addEventListener("click", () => go("plan"));
+      $("#job-reset")?.addEventListener("click", () => { delete S.job; save(); test(el); toast("Objetivo: la oferta de referencia."); });
+      $("#job-go").onclick = async () => {
+        const text = $("#job").value.trim(), out = $("#job-out"), b = $("#job-go");
+        if (text.length < 80) return $("#job").focus();
+        b.disabled = true; out.innerHTML = spin("Analizando la oferta…");
+        try {
+          const r = await api("/api/job", { text });
+          const w = Object.fromEntries(AREAS.map((a) => [a.id, 0]));
+          r.areas.forEach((a) => (w[a.id] = Math.max(1, Math.min(3, Math.round(a.weight)))));
+          out.innerHTML = `<h3>${esc(r.title)}</h3><ul class="amap">${r.areas.sort((a, b) => b.weight - a.weight).map((a) => `<li><span class="w${w[a.id]}">${esc(AREA[a.id].label)}</span><span class="muted" style="grid-column:span 2">${esc(a.why_es)}</span></li>`).join("")}</ul>
+            ${r.extras_es.length ? `<p><strong>Fuera del plan:</strong> ${r.extras_es.map(esc).join(" · ")}</p>` : ""}<p class="muted">Inglés: ${esc(r.english_es)}</p>
+            <button class="primary" id="job-use">Usar esta oferta como objetivo</button>`;
+          $("#job-use").onclick = () => { S.job = { title: r.title, weights: w, extras: r.extras_es, english: r.english_es, date: today() }; save(); toast("Objetivo actualizado: mira tu mapa en Plan → Progreso."); test(el); };
+        } catch (e) { out.innerHTML = `<p class="status error">${esc(e.message)}</p>`; }
+        b.disabled = false;
+      };
+    }
+    $("#view").focus();
+  }
+  function render(questions) {
+    if (step === 0) return intro();
+    if (step === 1) return quizUI(el, questions, { title: "Parte 1 de 3 · Teoría", submitText: "Corregir y seguir", onDone: (out, st) => {
+      quizOut = out;
+      st.innerHTML = `<p class="good">Teoría corregida. Revisa las explicaciones si quieres y sigue.</p><button class="primary" id="next">Parte 2: ejercicio de React</button>`;
+      $("#next").onclick = () => { step = 2; render(); };
+      $("#next").focus();
+    } });
+    if (step === 2) {
+      el.innerHTML = `<section class="card"><h2>Parte 2 de 3 · Ejercicio de React</h2><div id="ex">${spin("Preparando el ejercicio…")}</div></section>`;
+      exP.then((x) => exerciseUI($("#ex"), x, { review: false, onDone: (r) => { codeRes = r; step = 3; render(); } }))
+        .catch((e) => { $("#ex").innerHTML = `<p class="status error">${esc(e.message)}</p><button class="secondary" id="skipx">Saltar esta parte</button>`; $("#skipx").onclick = () => { step = 3; render(); }; });
+      return;
+    }
+    if (step === 3) {
+      el.innerHTML = `<section class="card"><h2>Parte 3 de 3 · Entrevista en inglés</h2>
+        <p style="font-size:20px" lang="en">${esc(SPOKEN_Q)}</p>
+        <div class="row"><button class="secondary" id="hear" aria-label="Escuchar la pregunta">▶</button>
+        <button class="mic" id="mic" aria-pressed="false" aria-label="Grabar respuesta">${ICON.mic}</button></div>
+        <p class="status muted" id="st" role="status"></p>
+        <label for="ans" class="muted">Tu respuesta (dicta o escribe; 1-2 minutos)</label><textarea id="ans" rows="6" lang="en">${esc(spoken)}</textarea>
+        <div class="row" style="margin-top:8px"><button class="primary" id="next">Ver mi resultado</button></div></section>`;
+      $("#hear").onclick = () => speak(SPOKEN_Q);
+      $("#mic").onclick = async (e) => {
+        const ans = $("#ans"), before = ans.value.trim();
+        const x = await micFlow(e.currentTarget, $("#st"), { onInterim: (y) => (ans.value = `${before} ${y}`.trim()), lock: [$("#next")] });
+        if (x) { ans.value = `${before} ${x}`.trim(); $("#st").className = "status good"; $("#st").textContent = "Listo. Puedes grabar más o ver tu resultado."; }
+      };
+      $("#next").onclick = () => { spoken = $("#ans").value.trim(); step = 4; render(); };
+      return;
+    }
+    el.innerHTML = `<section class="card"><h2>Calculando tu punto de partida…</h2><div id="st">${spin("Evaluando tus respuestas.")}</div></section>`;
+    const A = byArea(quizOut);
+    api("/api/diagnose", { areas: A, code: codeRes && { passed: codeRes.passed, total: codeRes.total, gaveUp: codeRes.gaveUp, prompt: codeRes.prompt, code: codeRes.code }, spoken: { question: SPOKEN_Q, text: spoken } }).then((r) => {
+      const startWeek = Math.max(1, Math.min(6, Math.round(r.start_week)));
+      S.placement = { level: r.level, english_cefr: r.english_cefr, start_week: startWeek, date: today(), summary_es: r.summary_es };
+      A.forEach((a) => addResult({ kind: "test", area: a.id, score: a.pct }));
+      if (codeRes) addResult({ kind: "test", area: "react", score: codeRes.score });
+      S.start = today(); S.weekOffset = startWeek - 1; selWeek = currentWeek(); save();
+      el.innerHTML = `<section class="card"><h2>Tu nivel para el puesto: ${esc(r.level)}</h2>
+        <p>Inglés: <strong>${esc(r.english_cefr)}</strong>${codeRes ? ` · Ejercicio: <strong>${codeRes.passed}/${codeRes.total} tests</strong>` : ""}</p>
+        <p>${esc(r.summary_es)}</p>
+        <ul class="amap">${A.map((a) => `<li><span>${esc(a.label)}</span><span class="crit-bar ${a.pct >= 70 ? "ok" : a.pct < 50 ? "low" : ""}" role="img" aria-label="${esc(a.label)}: ${a.pct} de 100"><i style="width:${a.pct}%"></i></span><b>${a.pct}</b></li>`).join("")}</ul>
+        <h3>Puntos fuertes</h3><ul class="clean">${r.strengths_es.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+        <h3>A reforzar</h3><ul class="clean">${r.weaknesses_es.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+        <p>Empiezas hoy en la <strong>semana ${startWeek}: ${esc(WEEKS[startWeek - 1].theme)}</strong>. Lo que falles de las semanas anteriores te seguirá apareciendo en Teoría y Repaso.</p>
+        <button class="primary" id="toplan">Ir al plan</button></section>`;
+      $("#toplan").onclick = () => go("plan");
+      announce(`Nivel ${r.level}`);
+    }).catch((e) => {
+      $("#st").innerHTML = `<p class="status error">${esc(e.message)}</p><button class="primary" id="retry">Reintentar</button>`;
+      $("#retry").onclick = () => render();
+    });
+  }
+  intro();
+}
+
+// ---------- Ajustes: perfil, inicio, voz, recordatorio, copias y nube ----------
+function settings(el) {
+  el.innerHTML = `
+    <section class="card">
+      <h2>Perfil</h2>
+      <p class="muted">Cada persona que use este Mac tiene su propio plan, progreso y copias. Se cambia desde la barra lateral.</p>
+      <form id="prof" class="stack">
+        <label>Nombre <input type="text" id="p-name" maxlength="30" value="${esc(ME.name)}" required></label>
+        <label>${ME.hasPin ? "Nuevo PIN (déjalo vacío para no cambiarlo)" : "PIN (opcional, 4 a 8 números)"}
+          <input type="password" id="p-pin" inputmode="numeric" pattern="\\d{4,8}" maxlength="8" autocomplete="new-password"></label>
+        ${ME.hasPin ? `<label class="row"><input type="checkbox" id="p-nopin"> Quitar el PIN</label>` : ""}
+        <div class="row"><button class="primary" type="submit">Guardar perfil</button><button class="secondary" type="button" id="p-out">Cerrar sesión</button></div>
+        <p class="status" id="p-st" role="status"></p>
+      </form>
+    </section>
+    <section class="card">
+      <h2>Ajustes</h2>
+      <p class="muted">Fecha de inicio del plan y voz del entrevistador.</p>
+      <label>Fecha de inicio <input type="date" id="start" value="${S.start}"></label>
+      <p><label>Voz del entrevistador <select id="voice">${CFG.tts
+        ? CFG.voices.map((v) => `<option value="${v}" ${v === S.voice ? "selected" : ""}>${VOICE_INFO[v] || v} (americana)</option>`).join("")
+        : `<option value="">Automática</option>${voices().map((v) => `<option ${v.name === S.voice ? "selected" : ""}>${esc(v.name)}</option>`).join("")}`}</select></label></p>
+      <button class="secondary" id="vtest">Probar voz</button>
+      <p style="margin-top:16px"><label class="row"><input type="checkbox" id="adapt" ${S.adapt === false ? "" : "checked"}>
+        Ajustar los minutos del día a mis resultados (más tiempo a lo más flojo: teoría, código o entrevista)</label></p>
+    </section>
+    ${reminderHTML()}
+    <section class="card">
+      <h2>Copia de seguridad</h2>
+      <p class="muted">Tu progreso se guarda solo en una base de datos de tu Mac, con una copia automática por día (90 días). Exporta un archivo de vez en cuando para guardarlo fuera, por ejemplo en iCloud Drive.</p>
+      <div class="row">
+        <button class="secondary" id="export">Exportar progreso</button>
+        <button class="secondary" id="import">Importar progreso…</button>
+        <input type="file" id="import-file" accept="application/json,.json" hidden>
+      </div>
+      <p style="margin-top:12px"><label for="bk">Volver a una copia automática</label></p>
+      <div class="row"><select id="bk" style="flex:1;min-width:200px"><option value="">Cargando…</option></select>
+        <button class="secondary" id="restore">Restaurar</button></div>
+      <p class="status" id="bk-st" role="status"></p>
+    </section>
+    <section class="card danger">
+      <h2>Reiniciar mi plan</h2>
+      <p class="muted">Empieza de cero: se borran tu progreso, resultados, tarjetas y nivel, y vuelves a hacer el test inicial. Se mantienen tu perfil, voz, recordatorio, copia en la nube, la oferta objetivo y la URL de tu proyecto.
+        Tu progreso actual queda guardado en las copias como «antes de reemplazar», por si te arrepientes.</p>
+      <button class="secondary" id="reset">Reiniciar mi plan…</button>
+    </section>
+    ${window.MOBILE ? `<section class="card">
+      <h2>Clave de Gemini</h2>
+      <p class="muted">La app del móvil habla directamente con Gemini con tu clave (la misma que usas en el Mac; se crea gratis en aistudio.google.com). Se guarda solo en este teléfono.</p>
+      <p>Estado: <strong>${window.MOBILE.hasKey() ? "clave guardada" : "sin clave: preguntas, ejercicios, entrevistas y revisiones no funcionarán"}</strong></p>
+      <label for="gkey">Nueva clave</label><input type="password" id="gkey" autocomplete="off" spellcheck="false">
+      <div class="row"><button class="primary" id="gkey-save">Probar y guardar</button></div>
+      <p class="status" id="gkey-st" role="status"></p>
+    </section>` : ""}
+    <section class="card">
+      <h2>Copia en la nube</h2>
+      ${window.MOBILE ? "" : `<p class="muted">Elige una carpeta que se sincronice: la de <strong>Google Drive para escritorio</strong> (en Finder aparece como «Google Drive»), iCloud Drive o Dropbox.
+        Dev Coach solo escribe dentro de <strong>«Dev Coach/${esc(ME.name)}»</strong> en esa carpeta: tu progreso actual (progreso.json) y una copia por día de los últimos 30.
+        Quién más puede verla lo decides tú al compartir esa carpeta en Drive; si no la compartes, solo la ves tú.</p>`}
+      ${window.desk ? `<p>Carpeta: <strong id="cl-dir">${S.cloud?.dir ? esc(S.cloud.dir) : "ninguna"}</strong></p>
+      <div class="row"><button class="secondary" id="cl-pick">${S.cloud?.dir ? "Cambiar carpeta…" : "Elegir carpeta…"}</button>
+        ${S.cloud?.dir ? `<button class="secondary" id="cl-now">Copiar ahora</button><button class="secondary" id="cl-off">Dejar de copiar</button>` : ""}</div>
+      <p class="status" id="cl-st" role="status"></p>
+      <p class="muted">Para recuperar el progreso en otro Mac: instala Dev Coach, crea tu perfil y usa «Importar progreso…» con el archivo progreso.json de esa carpeta.</p>`
+      : window.MOBILE ? `<p>Comparte tu progreso con el Mac: en el Mac elige la carpeta de Google Drive aquí mismo; luego, en el móvil, pulsa «Vincular» y elige el archivo <strong>Dev Coach/${esc(ME.name)}/progreso.json</strong> en Drive. La app solo tendrá permiso sobre ese archivo.</p>
+      <p class="muted">Gana el progreso guardado más tarde; el otro queda en Copias de seguridad.</p>
+      <div class="row"><button class="secondary" id="dr-link">Vincular progreso.json de Drive…</button><button class="secondary" id="dr-now" hidden>Sincronizar ahora</button><button class="secondary" id="dr-off" hidden>Desvincular</button></div>
+      <p class="status" id="cl-st" role="status"></p>`
+      : `<p class="muted">Disponible en la app de escritorio.</p>`}
+    </section>`;
+  $("#p-out").onclick = logout;
+  $("#reset").onclick = async () => {
+    if (!confirm(`¿Reiniciar el plan de ${ME.name}? Empezarás hoy desde el test inicial. Tu progreso actual queda en «Volver a una copia automática» como «antes de reemplazar».`)) return;
+    const keep = Object.fromEntries(["voice", "rate", "reminder", "cloud", "adapt", "job"].filter((k) => k in S).map((k) => [k, S[k]]));
+    if (S.project?.repo) keep.project = { repo: S.project.repo, done: {}, reviews: {} };
+    history.replaceState(null, "", "#test"); // tras recargar, directo al test
+    await replaceState({ ...DEFAULTS(), ...keep });
+  };
+  $("#prof").onsubmit = async (e) => {
+    e.preventDefault();
+    const st = $("#p-st"), pin = $("#p-pin").value, body = { name: $("#p-name").value };
+    if ($("#p-nopin")?.checked) body.pin = ""; else if (pin) body.pin = pin;
+    try {
+      const P = await post("/api/profiles/update", body);
+      Object.assign(ME, P.profiles.find((p) => p.id === ME.id)); sideStats();
+      st.className = "status good"; st.textContent = "Perfil guardado.";
+      $("#p-pin").value = "";
+    } catch (err) { st.className = "status error"; st.textContent = err.message; }
+  };
+  $("#start").onchange = (e) => { S.start = e.target.value || today(); save(); selWeek = currentWeek(); };
+  $("#voice").onchange = (e) => { S.voice = e.target.value; save(); };
+  $("#adapt").onchange = (e) => { S.adapt = e.target.checked; save(); };
+  $("#vtest").onclick = () => speak("Hi! Thanks for joining us today. Could you start by telling me a bit about yourself?");
+  const remSave = (msg) => {
+    S.reminder = { on: $("#rem-on").checked, time: $("#rem-time").value || "19:00", atLogin: $("#rem-on").checked && $("#rem-login").checked };
+    $("#rem-login").disabled = !S.reminder.on; save();
+    const st = $("#rem-st"); st.className = "status good";
+    st.textContent = S.reminder.on ? `Listo: te aviso cada día a las ${S.reminder.time} si no has terminado.${msg || ""}` : "Recordatorio desactivado.";
+  };
+  $("#rem-on").onchange = () => {
+    // la primera vez macOS pide permiso para notificaciones
+    if ($("#rem-on").checked && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
+    remSave(" Si no llega, actívalo en Ajustes del Sistema → Notificaciones → Dev Coach.");
+  };
+  $("#rem-time").onchange = () => remSave();
+  $("#rem-login").onchange = () => remSave();
+  const bkSt = $("#bk-st"), sel = $("#bk");
+  const clSt = $("#cl-st"), clShow = (c) => {
+    if (!clSt || !c) return;
+    clSt.className = c.error ? "status error" : "status good";
+    clSt.textContent = c.error || `Última copia: ${new Date(c.at).toLocaleString("es", { dateStyle: "short", timeStyle: "short" })} en ${c.folder}`;
+  };
+  const clNow = async () => { clSt.className = "status"; clSt.textContent = "Copiando…"; clShow((await post("/api/cloud/now", {})).cloud); };
+  $("#cl-pick")?.addEventListener("click", async () => {
+    const dir = await window.desk.pickFolder(); if (!dir) return;
+    S.cloud = { dir }; clearTimeout(saveTimer);
+    await post("/api/state/save", { state: S }); await clNow();
+    settings(el);
+    clShow((await post("/api/backups", {})).cloud);
+  });
+  $("#cl-now")?.addEventListener("click", clNow);
+  if (window.MOBILE) {
+    const M = window.MOBILE, kSt = $("#gkey-st");
+    $("#gkey-save").onclick = async () => {
+      kSt.className = "status muted"; kSt.innerHTML = `<span class="spinner" aria-hidden="true"></span>Probando la clave…`;
+      try { await M.setKey($("#gkey").value); CFG = await (await fetch("/api/config")).json(); settings(el); toast("Clave guardada."); }
+      catch (e) { kSt.className = "status error"; kSt.textContent = `La clave no funciona: ${e.message}`; }
+    };
+    M.linked().then((on) => { $("#dr-now").hidden = $("#dr-off").hidden = !on; if (on) $("#dr-link").textContent = "Cambiar archivo…"; });
+    $("#dr-link").onclick = async () => {
+      try {
+        clearTimeout(saveTimer); await post("/api/state/save", { state: S });
+        const r = await M.linkDrive();
+        if (r.changed) { replacing = true; return location.reload(); } // había un progreso más nuevo en Drive
+        settings(el); toast(`Vinculado: ${r.name}`);
+      } catch (e) { clSt.className = "status error"; clSt.textContent = /cancel/i.test(e.message) ? "" : e.message; }
+    };
+    $("#dr-now").onclick = async () => {
+      const { changed } = await post("/api/cloud/pull", {});
+      if (changed) { replacing = true; return location.reload(); }
+      clNow();
+    };
+    $("#dr-off").onclick = async () => { await M.unlinkDrive(); settings(el); };
+  }
+  $("#cl-off")?.addEventListener("click", () => { delete S.cloud; save(); settings(el); });
+  post("/api/backups", {}).then(({ backups, cloud }) => {
+    clShow(cloud);
+    sel.innerHTML = backups.length ? backups.map((b) => `<option value="${esc(b.day)}">${esc(b.day)} · ${new Date(b.updated_at).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" })}</option>`).join("") : `<option value="">Aún no hay copias</option>`;
+  }).catch(() => { sel.innerHTML = `<option value="">No disponible</option>`; });
+  $("#export").onclick = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify({ app: "devcoach", version: 1, exported_at: new Date().toISOString(), state: S }, null, 2)], { type: "application/json" }));
+    a.download = `devcoach-progreso-${today()}.json`; a.click(); URL.revokeObjectURL(a.href);
+    bkSt.className = "status good"; bkSt.textContent = "Archivo exportado.";
+  };
+  $("#import").onclick = () => $("#import-file").click();
+  $("#import-file").onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const d = JSON.parse(await f.text()), next = d.state || d;
+      if (!next.days || !Array.isArray(next.deck) || !Array.isArray(next.results) || typeof next.start !== "string") throw new Error("Ese archivo no es un progreso de Dev Coach.");
+      if (!confirm(`Esto reemplaza tu progreso actual por el del archivo (${Object.keys(next.days).length} días, ${next.deck.length} tarjetas). Tu progreso actual queda guardado en las copias como «antes de reemplazar». ¿Continuar?`)) return;
+      await replaceState(next);
+    } catch (err) { bkSt.className = "status error"; bkSt.textContent = err.message; }
+    e.target.value = "";
+  };
+  $("#restore").onclick = async () => {
+    if (!sel.value) return;
+    if (!confirm(`¿Volver al progreso de ${sel.value}? Tu progreso actual queda guardado en las copias como «antes de reemplazar».`)) return;
+    try { await replaceState((await post("/api/backups/restore", { day: sel.value })).state); }
+    catch (err) { bkSt.className = "status error"; bkSt.textContent = err.message; }
+  };
+}
+
+speechSynthesis.onvoiceschanged = () => { if (location.hash === "#plan" || !location.hash) go("plan"); };
+// un perfil recién creado empieza por el test inicial: así el plan arranca en la semana que le toca
+go(PROFILES.created ? "test" : views[location.hash.slice(1)] ? location.hash.slice(1) : "plan");
