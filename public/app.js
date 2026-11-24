@@ -1119,10 +1119,17 @@ async function aiCard(box) {
   const free = { gemini: "también dicta tu voz en el teléfono", groq: "muy rápido; también dicta tu voz en el teléfono", cerebras: "muy rápido", openrouter: "modelos «:free»; último respaldo" };
   box.innerHTML = `<h2>Proveedores de IA</h2>
     <p class="muted">Generan las preguntas, los ejercicios, las entrevistas y las revisiones. Se usan en este orden y, si uno está saturado o sin cupo, contesta el siguiente. Tu código lo corrigen siempre los tests del sandbox, no la IA.</p>
-    ${window.MOBILE ? "" : `<h3>Claude con tu suscripción</h3>
-    <p>${r.claude?.found ? (r.claude.on ? "Activado: se usa primero, con tu plan de Claude (Pro o Max), a través de Claude Code ya instalado en este Mac. No usa claves de API ni cobra aparte; gasta el cupo de tu plan." : "Claude Code está instalado, pero desactivado (CLAUDE_SUBSCRIPTION=0 en el .env).") : "No encuentro Claude Code en este Mac. Si tienes Claude Pro o Max, instálalo (claude.com/claude-code), entra con «claude» → /login y reinicia Dev Coach."}</p>
-    ${r.claude?.on ? `<div class="row"><button class="secondary" data-test="claude">Probar</button><span class="status" id="k-claude" role="status"></span></div>` : ""}
-    <h3>Claves gratis</h3>`}
+    ${window.MOBILE ? "" : `<h3>Con tu cuenta (sin claves)</h3>
+    <p class="muted">Como lpm: Dev Coach usa los programas oficiales con la sesión que inicias una vez. Claude gasta el cupo de tu plan Pro o Max; Gemini, el de tu cuenta de Google. No cobran por API.</p>
+    <fieldset class="acc"><legend>Conexión principal (la otra queda de respaldo)</legend>
+    ${r.accounts.map((a) => { const v = a.id === "claude" ? "claude" : "gemini"; return `<div class="prov">
+      <label class="radio"><input type="radio" name="ai-first" value="${v}" ${r.first === v ? "checked" : ""} ${a.found ? "" : "disabled"}> <strong>${esc(a.label)}</strong></label>
+      <span class="muted">${a.found ? (a.on ? "instalado" : "desactivado en el .env") : "no instalado"}</span>
+      <div class="row"><button class="secondary" data-login="${a.id}">${a.found ? "Iniciar sesión…" : "Instalar e iniciar sesión…"}</button>${a.on ? `<button class="secondary" data-test="${a.id}">Probar</button>` : ""}</div>
+      <p class="status" id="k-${a.id}" role="status"></p></div>`; }).join("")}
+    </fieldset>
+    <p class="muted">«Iniciar sesión» abre Terminal: en Claude se abre el inicio de sesión; en Gemini elige «Sign in with Google». Luego vuelve y pulsa «Probar».</p>
+    <h3>Claves gratis (respaldo)</h3>`}
     <p class="muted">Cada servicio da una clave gratis al crear una cuenta (sin tarjeta). Se guardan solo en este ${window.MOBILE ? "teléfono" : "Mac"}.</p>
     ${r.providers.map((p) => `<div class="prov">
       <p><strong>${esc(p.label)}</strong> · ${p.set ? "clave guardada" : "sin clave"} <span class="muted">(${esc(free[p.id] || "")})</span> · <a href="${esc(p.url)}" target="_blank" rel="noopener">Conseguir una clave</a></p>
@@ -1145,6 +1152,14 @@ async function aiCard(box) {
       CFG = await (await fetch("/api/config")).json();
       toast("Clave guardada."); aiCard(box);
     } catch (e) { st(id, "error", `La clave no funciona: ${esc(e.message)}`); }
+  }));
+  box.querySelectorAll('input[name="ai-first"]').forEach((i) => (i.onchange = async () => {
+    await post("/api/keys", { first: i.value }); toast(`Conexión principal: ${i.value === "claude" ? "Claude" : "Gemini"}.`);
+  }));
+  box.querySelectorAll("[data-login]").forEach((b) => (b.onclick = async () => {
+    const id = b.dataset.login;
+    try { await post("/api/keys", { login: id }); st(id, "muted", "Terminal abierto: inicia sesión ahí y luego pulsa «Probar» (o vuelve a abrir Ajustes si lo acabas de instalar)."); }
+    catch (e) { st(id, "error", esc(e.message)); }
   }));
   box.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => {
     if (!confirm("¿Quitar esta clave?")) return;

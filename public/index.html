@@ -147,6 +147,9 @@
   .sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
   .prov { border-top:1px solid var(--line, #e5e5ef); padding-top:8px; margin-top:8px; }
   .prov input { flex:1; min-width:200px; }
+  .prov .radio input, .prov input[type=radio] { flex:none; min-width:0; width:auto; }
+  .prov .status:empty { display:none; }
+  fieldset.acc { border:0; padding:0; margin:0; } fieldset.acc legend { font-weight:600; margin-bottom:4px; }
   iframe.sandbox { position:fixed; right:0; bottom:0; width:2px; height:2px; border:0; opacity:0; pointer-events:none; }
   .net { position:fixed; z-index:40; right:16px; bottom:16px; max-width:min(560px, calc(100vw - 32px)); display:flex; gap:12px; align-items:flex-start; padding:14px 16px; border-radius:14px; background:var(--yellow); color:#1a1233; box-shadow:var(--shadow); }
   .net[hidden] { display:none; } .net p { margin:0; } .net button { flex:none; min-width:44px; }

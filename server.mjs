@@ -1,6 +1,6 @@
 import http from "node:http";
 import { readFile, writeFile, mkdir, readdir, rename, unlink } from "node:fs/promises";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
 import os from "node:os";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
-import { DEFAULT_MODELS, CHAIN, LABELS, PROVIDERS, createChain, geminiTranscribe, groqTranscribe, makeAI, testProvider, VOICES, ttsParts } from "./core/ai.mjs";
+import { DEFAULT_MODELS, CHAIN, LABELS, PROVIDERS, createChain, jsonIn, schemaPrompt, geminiTranscribe, groqTranscribe, makeAI, testProvider, VOICES, ttsParts } from "./core/ai.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(here, "public");
@@ -24,39 +24,77 @@ const GEMINI_MODELS = process.env.GEMINI_MODEL ? process.env.GEMINI_MODEL.split(
 const ENV_VARS = { gemini: "GEMINI_API_KEY", groq: "GROQ_API_KEY", cerebras: "CEREBRAS_API_KEY", openrouter: "OPENROUTER_API_KEY" };
 const ENV_FILE = path.join(process.env.DEV_DATA || here, ".env");
 const keys = () => Object.fromEntries(CHAIN.map((n) => [n, process.env[ENV_VARS[n]] || ""]));
-const hasFree = () => useClaudeCli() || CHAIN.some((n) => keys()[n]);
-// Claude con tu suscripción (Pro/Max): el CLI oficial de Claude Code en modo no interactivo (claude -p), como hace lpm.
-// Sin herramientas ni MCP, en una carpeta temporal y sin ANTHROPIC_API_KEY, para que use tu login y no cobre por API
-const CLAUDE_BIN = [process.env.CLAUDE_CLI, path.join(os.homedir(), ".local/bin/claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude"].find((p) => p && existsSync(p));
-const useClaudeCli = () => CLAUDE_BIN && process.env.CLAUDE_SUBSCRIPTION !== "0";
-function claudeCli({ system, messages, schema }) {
-  if (messages.some((m) => Array.isArray(m.content))) return Promise.reject(Object.assign(new Error("Claude CLI no recibe audio."), { status: 415, code: "skip" }));
-  const prompt = messages.length === 1 ? messages[0].content
-    : `Conversation so far:\n${messages.slice(0, -1).map((m) => `${m.role === "user" ? "USER" : "YOU"}: ${m.content}`).join("\n")}\n\nReply to the last USER message as YOU (only your reply):\nUSER: ${messages.at(-1).content}`;
+const hasFree = () => cliOn("claude") || cliOn("geminicli") || CHAIN.some((n) => keys()[n]);
+// ---------- IA con tu cuenta (como lpm): los programas oficiales en modo no interactivo, con la sesión que ya iniciaste ----------
+// Claude Code (`claude -p`, suscripción Pro/Max) y Gemini CLI (`gemini -p`, cuenta de Google). Sin herramientas ni MCP, en una
+// carpeta temporal vacía y sin claves de API en el entorno, para que usen tu login y no cobren por API.
+const findBin = (env, name) => [process.env[env], path.join(os.homedir(), ".local/bin", name), `/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`].find((p) => p && existsSync(p));
+const CLI = {
+  // bin se busca cada vez: si lo instalas con la app abierta, se detecta sin reiniciar
+  claude: { get bin() { return findBin("CLAUDE_CLI", "claude"); }, login: (b) => `"${b}" /login`, install: "curl -fsSL https://claude.ai/install.sh | bash" },
+  geminicli: { get bin() { return findBin("GEMINI_CLI", "gemini"); }, login: (b) => `"${b}"`, install: "brew install gemini-cli" },
+};
+const CLI_DIR = mkdtempSync(path.join(os.tmpdir(), "devcoach-ai-"));
+const cliOff = (n) => (n === "claude" ? process.env.CLAUDE_SUBSCRIPTION === "0" : process.env.GEMINI_ACCOUNT === "0");
+const cliOn = (n) => Boolean(CLI[n].bin) && !cliOff(n);
+const firstCli = () => (process.env.AI_FIRST === "gemini" ? "geminicli" : "claude");
+const err = (msg, status, code) => Object.assign(new Error(msg), { status, code });
+const transcript = (messages) => (messages.length === 1 ? messages[0].content
+  : `Conversation so far:\n${messages.slice(0, -1).map((m) => `${m.role === "user" ? "USER" : "YOU"}: ${m.content}`).join("\n")}\n\nReply to the last USER message as YOU (only your reply):\nUSER: ${messages.at(-1).content}`);
+function run(bin, args, input, env, label) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(bin, args, { cwd: CLI_DIR, env, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "", errOut = "";
+    const timer = setTimeout(() => { p.kill(); reject(err(`${label} no respondió a tiempo.`, 504)); }, 150000);
+    p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (errOut += d));
+    p.on("error", (e) => { clearTimeout(timer); reject(err(`${label}: ${e.message}`, 502)); });
+    p.on("close", () => { clearTimeout(timer); resolve({ out, errOut }); });
+    p.stdin.end(input);
+  });
+}
+const status = (msg) => (/log ?in|auth|credential|sign in|oauth/i.test(msg) ? 401 : /limit|usage|quota|exhausted|overloaded|capacity|429|503/i.test(msg) ? 429 : 502);
+async function claudeCli({ system, messages, schema }) {
+  if (messages.some((m) => Array.isArray(m.content))) throw err("Claude no recibe audio aquí.", 415, "skip");
   const args = ["-p", "--output-format", "json", "--model", process.env.CLAUDE_CLI_MODEL || "sonnet", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"];
   if (system) args.push("--system-prompt", system);
   if (schema) { const { $schema, ...js } = z.toJSONSchema(schema); args.push("--json-schema", JSON.stringify(js)); }
   const { ANTHROPIC_API_KEY, ...env } = process.env;
-  return new Promise((resolve, reject) => {
-    const p = spawn(CLAUDE_BIN, args, { cwd: os.tmpdir(), env, stdio: ["pipe", "pipe", "pipe"] });
-    let out = "", errOut = "";
-    const timer = setTimeout(() => { p.kill(); reject(Object.assign(new Error("Claude (suscripción) no respondió a tiempo."), { status: 504 })); }, 150000);
-    p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (errOut += d));
-    p.on("error", (e) => { clearTimeout(timer); reject(Object.assign(e, { status: 502 })); });
-    p.on("close", () => {
-      clearTimeout(timer);
-      let d; try { d = JSON.parse(out); } catch { return reject(Object.assign(new Error(`Claude (suscripción): ${(errOut || out).trim().slice(0, 300) || "sin respuesta"}`), { status: 502 })); }
-      if (d.is_error) {
-        const msg = String(d.result || d.subtype || "error");
-        return reject(Object.assign(new Error(`Claude (suscripción): ${msg.slice(0, 300)}`), { status: /limit|usage|quota|overloaded/i.test(msg) ? 429 : /log ?in|auth|credential/i.test(msg) ? 401 : 502 }));
-      }
-      if (!schema) return resolve(String(d.result || "").trim());
-      try { resolve(schema.parse(d.structured_output ?? JSON.parse(d.result))); } catch (e) { reject(Object.assign(new Error(`Claude (suscripción) devolvió un JSON que no cuadra: ${e.message.slice(0, 200)}`), { status: 502 })); }
-    });
-    p.stdin.end(prompt);
-  });
+  const { out, errOut } = await run(CLI.claude.bin, args, transcript(messages), env, "Claude");
+  let d; try { d = JSON.parse(out); } catch { throw err(`Claude: ${(errOut || out).trim().slice(0, 300) || "sin respuesta"}`, 502); }
+  if (d.is_error) { const msg = String(d.result || d.subtype || "error"); throw err(`Claude: ${msg.slice(0, 300)}`, status(msg)); }
+  if (!schema) return String(d.result || "").trim();
+  try { return schema.parse(d.structured_output ?? jsonIn(d.result)); } catch (e) { throw err(`Claude devolvió un JSON que no cuadra: ${e.message.slice(0, 200)}`, 502); }
 }
-const makeChain = () => createChain(keys(), { geminiModels: GEMINI_MODELS, first: useClaudeCli() ? [["claude", claudeCli]] : [] });
+// Gemini CLI no tiene salida estructurada ni opción de system prompt: el system va en GEMINI_SYSTEM_MD (un archivo
+// temporal), el schema en el prompt, y la respuesta se valida con zod (con un reintento pasando el error)
+async function geminiCli({ system, messages, schema }) {
+  if (messages.some((m) => Array.isArray(m.content))) throw err("Gemini CLI no recibe audio aquí.", 415, "skip");
+  const sysFile = path.join(CLI_DIR, `sys-${randomBytes(6).toString("hex")}.md`);
+  await writeFile(sysFile, system || "You are a helpful assistant.");
+  const { GEMINI_API_KEY, GOOGLE_API_KEY, ...base } = process.env;
+  const env = { ...base, GEMINI_SYSTEM_MD: sysFile };
+  const args = ["-p", "Answer the request above.", "-o", "json", "--approval-mode", "default", "--skip-trust", ...(process.env.GEMINI_CLI_MODEL ? ["-m", process.env.GEMINI_CLI_MODEL] : [])];
+  const ask = async (input) => {
+    const { out, errOut } = await run(CLI.geminicli.bin, args, input, env, "Gemini");
+    // la salida JSON es el último objeto con session_id (antes puede haber avisos; los errores salen por stderr)
+    let d; try { const t = out.includes('"session_id"') ? out : errOut, k = t.lastIndexOf('"session_id"'); d = JSON.parse(t.slice(t.lastIndexOf("{", k))); } catch { throw err(`Gemini: ${(errOut || out).trim().slice(-300) || "sin respuesta"}`, status(errOut || out)); }
+    if (d.error) { const msg = String(d.error.message || "error"); throw err(`Gemini: ${/auth method/i.test(msg) ? "falta iniciar sesión con tu cuenta de Google (Ajustes → Iniciar sesión)" : msg.slice(0, 300)}`, /auth method/i.test(msg) ? 401 : status(msg)); }
+    return String(d.response || "").trim();
+  };
+  try {
+    const prompt = transcript(messages) + (schema ? `\n\n${schemaPrompt(schema)}` : "");
+    const text = await ask(prompt);
+    if (!schema) return text;
+    try { return schema.parse(jsonIn(text)); }
+    catch (e) { return schema.parse(jsonIn(await ask(`${prompt}\n\nYour previous answer was not valid against the schema (${String(e.message).slice(0, 1000)}). Previous answer:\n${text.slice(0, 20000)}\n\nReturn the corrected JSON object only.`))); }
+  } finally { unlink(sysFile).catch(() => {}); }
+}
+const CLI_FN = { claude: claudeCli, geminicli: geminiCli };
+// la conexión elegida primero y la otra de respaldo; luego las claves gratis
+const makeChain = () => {
+  const order = firstCli() === "claude" ? ["claude", "geminicli"] : ["geminicli", "claude"];
+  return createChain(keys(), { geminiModels: GEMINI_MODELS, first: order.filter(cliOn).map((n) => [n, CLI_FN[n]]) });
+};
 let chain = makeChain();
 const client = process.env.ANTHROPIC_API_KEY ? new Anthropic() : null; // Claude solo si no hay ninguna clave gratis
 
@@ -191,22 +229,47 @@ function wav24k(chunks, rate = 24000) {
 const AI = makeAI({ json, chatReply: (args) => (hasFree() || !client ? chain(args) : claudeChat(args)) });
 
 // Ajustes → Proveedores de IA: dice qué claves hay (nunca las devuelve), las guarda en el .env y las prueba
-async function keysRoute(b) {
-  if (b.test === "claude") { const r = await claudeCli({ messages: [{ role: "user", content: "Reply with the single word: ok" }] }); if (!/ok/i.test(r)) throw new Error("Claude respondió algo raro."); return { ok: true }; }
-  if (b.test) { await testProvider(b.test, b.key || keys()[b.test] || ""); return { ok: true }; }
-  if (b.set) {
-    let env = existsSync(ENV_FILE) ? readFileSync(ENV_FILE, "utf8") : "";
-    for (const [n, v] of Object.entries(b.set)) {
-      const name = ENV_VARS[n], val = String(v || "").trim();
-      if (!name || /[\s"'=]/.test(val)) throw Object.assign(new Error("Esa clave no tiene un formato válido."), { status: 400 });
-      const line = `${name}=${val}`, re = new RegExp(`^${name}=.*$`, "m");
-      env = val ? (re.test(env) ? env.replace(re, line) : `${env.replace(/\n?$/, "\n")}${line}\n`) : env.replace(new RegExp(`^${name}=.*\n?`, "m"), "");
-      if (val) process.env[name] = val; else delete process.env[name];
-    }
-    await writeFile(ENV_FILE, env, { mode: 0o600 });
-    chain = makeChain();
+// cambia variables del .env (y del proceso) y rehace la cadena
+async function setEnv(vars) {
+  let env = existsSync(ENV_FILE) ? readFileSync(ENV_FILE, "utf8") : "";
+  for (const [name, val] of Object.entries(vars)) {
+    const line = `${name}=${val}`, re = new RegExp(`^${name}=.*$`, "m");
+    env = val ? (re.test(env) ? env.replace(re, line) : `${env.replace(/\n?$/, "\n")}${line}\n`) : env.replace(new RegExp(`^${name}=.*\n?`, "m"), "");
+    if (val) process.env[name] = val; else delete process.env[name];
   }
-  return { claude: { found: Boolean(CLAUDE_BIN), on: Boolean(useClaudeCli()) }, providers: CHAIN.map((n) => ({ id: n, label: LABELS[n], set: Boolean(keys()[n]), url: PROVIDERS[n]?.keyUrl || "https://aistudio.google.com/apikey" })) };
+  await writeFile(ENV_FILE, env, { mode: 0o600 });
+  chain = makeChain();
+}
+// Ajustes → Proveedores de IA: qué hay (las claves nunca se devuelven), elegir Claude o Gemini, iniciar sesión, probar y guardar claves
+async function keysRoute(b) {
+  if (CLI_FN[b.test]) {
+    if (!cliOn(b.test)) throw err(`${LABELS[b.test]} no está instalado.`, 400);
+    const r = await CLI_FN[b.test]({ messages: [{ role: "user", content: "Reply with the single word: ok" }] });
+    if (!/ok/i.test(r)) throw err(`${LABELS[b.test]} respondió algo raro.`, 502);
+    return { ok: true };
+  }
+  if (b.test) { await testProvider(b.test, b.key || keys()[b.test] || ""); return { ok: true }; }
+  // abre Terminal con el inicio de sesión del programa oficial (o su instalación si falta); solo comandos fijos
+  if (CLI[b.login]) {
+    const c = CLI[b.login], cmd = c.bin ? c.login(c.bin) : `${c.install} && ${b.login === "claude" ? "claude /login" : "gemini"}`;
+    spawn("osascript", ["-e", 'tell application "Terminal" to activate', "-e", `tell application "Terminal" to do script ${JSON.stringify(cmd)}`], { stdio: "ignore" }).unref();
+    return { opened: true };
+  }
+  if (b.first) await setEnv({ AI_FIRST: b.first === "gemini" ? "gemini" : "claude" });
+  if (b.set) {
+    const vars = {};
+    for (const [n, v] of Object.entries(b.set)) {
+      const val = String(v || "").trim();
+      if (!ENV_VARS[n] || /[\s"'=]/.test(val)) throw err("Esa clave no tiene un formato válido.", 400);
+      vars[ENV_VARS[n]] = val;
+    }
+    await setEnv(vars);
+  }
+  return {
+    first: firstCli() === "claude" ? "claude" : "gemini",
+    accounts: ["claude", "geminicli"].map((n) => ({ id: n, label: LABELS[n], found: Boolean(CLI[n].bin), on: cliOn(n) })),
+    providers: CHAIN.map((n) => ({ id: n, label: LABELS[n], set: Boolean(keys()[n]), url: PROVIDERS[n]?.keyUrl || "https://aistudio.google.com/apikey" })),
+  };
 }
 
 // ---------- perfiles y progreso en SQLite (progress.db junto al .env del usuario) ----------
@@ -389,7 +452,7 @@ const server = http.createServer(async (req, res) => {
 export const ready = new Promise((resolve, reject) => {
   server.once("error", reject);
   server.listen(PORT, "127.0.0.1", () => {
-    console.log(`Dev Coach → http://localhost:${PORT} (IA: ${[...(useClaudeCli() ? ["claude"] : []), ...CHAIN.filter((n) => keys()[n])].map((n) => LABELS[n]).join(" → ") || (client ? MODEL : "sin clave")})`);
+    console.log(`Dev Coach → http://localhost:${PORT} (IA: ${[...(firstCli() === "claude" ? ["claude", "geminicli"] : ["geminicli", "claude"]).filter(cliOn), ...CHAIN.filter((n) => keys()[n])].map((n) => LABELS[n]).join(" → ") || (client ? MODEL : "sin clave")})`);
     getKokoro().catch((e) => console.warn("Voz local no disponible:", e.message)); // precarga del modelo de voz
     getWhisper().catch((e) => console.warn("Dictado local no disponible:", e.message));
     resolve(PORT);

@@ -11,7 +11,8 @@ npm run apk     # dist/DevCoach.apk (Android; las claves se ponen en Ajustes)
 ```
 
 **IA, en cadena** (si uno está saturado o sin cupo, contesta el siguiente):
-1. **Claude con tu suscripción** (solo Mac): si Claude Code está instalado y con sesión iniciada, Dev Coach lo usa en modo no interactivo
+1. **Con tu cuenta, como lpm** (solo Mac): Claude (suscripción Pro/Max, con Claude Code) o Gemini (cuenta de Google, con Gemini CLI); eliges cuál va primero en Ajustes y
+   «Iniciar sesión» abre Terminal con el login oficial. Claude: si Claude Code está instalado y con sesión iniciada, Dev Coach lo usa en modo no interactivo
    (`claude -p`, sin herramientas, sin `ANTHROPIC_API_KEY`), así que gasta el cupo de tu plan Pro/Max y no cobra por API.
 2. **Claves gratis**: Gemini, Groq, Cerebras y OpenRouter (API compatible con OpenAI). En el teléfono se guardan en el propio teléfono.
 3. Claude por API, solo si no hay nada de lo anterior.

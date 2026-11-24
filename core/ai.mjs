@@ -78,7 +78,9 @@ export const PROVIDERS = {
 };
 const err = (msg, status, code) => Object.assign(new Error(msg), { status, code });
 // el JSON a veces llega entre ``` o con texto alrededor
-const jsonIn = (t) => { const s = t.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, ""); try { return JSON.parse(s); } catch { const a = s.indexOf("{"), b = s.lastIndexOf("}"); return JSON.parse(s.slice(a, b + 1)); } };
+// para modelos sin salida estructurada: el JSON Schema va en el prompt y la respuesta se valida con zod
+export const schemaPrompt = (schema) => { const { $schema, ...js } = z.toJSONSchema(schema); return `Answer ONLY with one JSON object (no markdown, no comments) that is valid against this JSON Schema:\n${JSON.stringify(js)}`; };
+export const jsonIn = (t) => { const s = t.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, ""); try { return JSON.parse(s); } catch { const a = s.indexOf("{"), b = s.lastIndexOf("}"); return JSON.parse(s.slice(a, b + 1)); } };
 
 export function createOpenAICompat(name, { key, models }) {
   const P = PROVIDERS[name], cooldown = new Map();
@@ -113,7 +115,7 @@ export function createOpenAICompat(name, { key, models }) {
   return async function openai({ system, messages, schema }) {
     if (messages.some((m) => Array.isArray(m.content))) throw err(`${P.label} no recibe audio.`, 415, "skip");
     let sys = system || "";
-    if (schema) { const { $schema, ...js } = z.toJSONSchema(schema); sys += `\n\nAnswer ONLY with one JSON object (no markdown, no comments) that is valid against this JSON Schema:\n${JSON.stringify(js)}`; }
+    if (schema) sys += `\n\n${schemaPrompt(schema)}`;
     const msgs = [...(sys ? [{ role: "system", content: sys.trim() }] : []), ...messages.map((m) => ({ role: m.role, content: m.content }))];
     let lastErr;
     const all = await available(), live = all.filter((m) => !(cooldown.get(m) > Date.now()));
@@ -155,7 +157,7 @@ export async function groqTranscribe(key, b64) {
 // Si uno está saturado, sin cuota, sin la clave bien o no sabe hacer la petición (audio), contesta el siguiente.
 // args.meta, si viene, recibe qué proveedor contestó
 export const CHAIN = ["gemini", "groq", "cerebras", "openrouter"];
-export const LABELS = { claude: "Claude (tu suscripción)", gemini: "Gemini", groq: "Groq", cerebras: "Cerebras", openrouter: "OpenRouter" };
+export const LABELS = { claude: "Claude (tu suscripción)", geminicli: "Gemini (tu cuenta de Google)", gemini: "Gemini", groq: "Groq", cerebras: "Cerebras", openrouter: "OpenRouter" };
 // first: proveedores que van delante (en el Mac, Claude por su CLI con la suscripción)
 export function createChain(keys, { geminiModels, first = [] } = {}) {
   const prov = [...first, ...CHAIN.filter((n) => keys[n]).map((n) => [n, n === "gemini" ? createGemini({ key: keys[n], models: geminiModels }) : createOpenAICompat(n, { key: keys[n] })])];
