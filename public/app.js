@@ -1128,7 +1128,7 @@ async function aiCard(box) {
       <div class="row"><button class="secondary" data-login="${a.id}">${a.found ? "Iniciar sesión…" : "Instalar e iniciar sesión…"}</button>${a.on ? `<button class="secondary" data-test="${a.id}">Probar</button>` : ""}</div>
       <p class="status" id="k-${a.id}" role="status"></p></div>`; }).join("")}
     </fieldset>
-    <p class="muted">«Iniciar sesión» abre Terminal: en Claude se abre el inicio de sesión; en Gemini elige «Sign in with Google». Luego vuelve y pulsa «Probar».</p>
+    <p class="muted">«Iniciar sesión» abre Terminal: en Claude se abre el inicio de sesión; en Gemini se abre Antigravity: inicia sesión con tu cuenta de Google. Luego vuelve y pulsa «Probar».</p>
     <h3>Claves gratis (respaldo)</h3>`}
     <p class="muted">Cada servicio da una clave gratis al crear una cuenta (sin tarjeta). Se guardan solo en este ${window.MOBILE ? "teléfono" : "Mac"}.</p>
     ${r.providers.map((p) => `<div class="prov">

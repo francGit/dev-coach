@@ -11,8 +11,8 @@ const envFile = path.join(app.getPath("userData"), ".env");
 function loadEnv() {
   if (!existsSync(envFile)) copyFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../.env.example"), envFile);
   process.loadEnvFile(envFile);
-  // con Claude Code o Gemini CLI instalados no hace falta clave: se usa tu cuenta (Ajustes → Proveedores de IA)
-  const cli = ["claude", "gemini"].some((n) => [path.join(app.getPath("home"), ".local/bin", n), `/opt/homebrew/bin/${n}`, `/usr/local/bin/${n}`].some(existsSync));
+  // con Claude Code o Antigravity (Gemini) instalados no hace falta clave: se usa tu cuenta (Ajustes → Proveedores de IA)
+  const cli = ["claude", "agy"].some((n) => [path.join(app.getPath("home"), ".local/bin", n), `/opt/homebrew/bin/${n}`, `/usr/local/bin/${n}`].some(existsSync));
   return cli || ["GEMINI_API_KEY", "GROQ_API_KEY", "CEREBRAS_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY"].some((k) => process.env[k]);
 }
 
