@@ -12,6 +12,33 @@
 <script src="sandbox-vendor.js"></script>
 <script>
 "use strict";
+// Foco virtual: Chrome ignora focus() en un iframe de otro origen sin interacción del usuario, y sin foco
+// userEvent.type() no escribe. Aquí focus()/blur() mueven un activeElement propio y disparan los eventos de foco.
+{
+  const realActive = Object.getOwnPropertyDescriptor(Document.prototype, "activeElement").get;
+  const realFocus = HTMLElement.prototype.focus, realBlur = HTMLElement.prototype.blur;
+  let virt = null;
+  const active = () => (virt?.isConnected ? virt : realActive.call(document));
+  const focusable = (el) => !el.disabled && (el.tabIndex >= 0 || el.isContentEditable || /^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(el.tagName) || (el.tagName === "A" && el.hasAttribute("href")) || el.hasAttribute("tabindex"));
+  const fire = (el, type, related) => el.dispatchEvent(new FocusEvent(type, { bubbles: type === "focusin" || type === "focusout", relatedTarget: related }));
+  Object.defineProperty(Document.prototype, "activeElement", { configurable: true, get() { return this === document ? active() : realActive.call(this); } });
+  // ¿disparó el navegador el evento? (si la ventana no tiene el foco, mueve activeElement pero no avisa)
+  const nativeEvent = (el, type, act) => { let got = false; const m = () => (got = true); el.addEventListener(type, m, true); act(); el.removeEventListener(type, m, true); return got; };
+  HTMLElement.prototype.focus = function (o) {
+    const prev = active();
+    if (prev === this) return;
+    if (nativeEvent(this, "focus", () => realFocus.call(this, o))) { virt = null; return; }
+    if (!focusable(this)) return;
+    virt = realActive.call(document) === this ? null : this;
+    if (prev && prev !== document.body) { fire(prev, "blur", this); fire(prev, "focusout", this); }
+    fire(this, "focus", prev); fire(this, "focusin", prev);
+  };
+  HTMLElement.prototype.blur = function () {
+    if (active() !== this) return realBlur.call(this);
+    if (nativeEvent(this, "blur", () => realBlur.call(this))) { virt = null; return; }
+    virt = null; fire(this, "blur", null); fire(this, "focusout", null);
+  };
+}
 // mini-runner con la API de Jest más usada: test/it/describe, expect(...) y jest.fn()
 const tests = [], logs = [];
 let deadline = Date.now() + 3000;
@@ -59,10 +86,13 @@ function expect(actual) {
       toHaveBeenCalled: () => check(calls().length > 0, "expected mock to have been called"),
       toHaveBeenCalledTimes: (n) => check(calls().length === n, `expected mock to be called ${n} times, got ${calls().length}`),
       toHaveBeenCalledWith: (...a) => check(calls().some((c) => equal(c, a)), `expected mock to be called with ${fmt(a)}; calls: ${fmt(calls())}`),
+      toHaveBeenLastCalledWith: (...a) => check(equal(calls().at(-1), a), `expected last call to be ${fmt(a)}; got ${fmt(calls().at(-1))}`),
+      toHaveBeenNthCalledWith: (n, ...a) => check(equal(calls()[n - 1], a), `expected call ${n} to be ${fmt(a)}; got ${fmt(calls()[n - 1])}`),
       // los de jest-dom más comunes
       toBeInTheDocument: () => check(!!actual && document.body.contains(actual), "expected element to be in the document"),
       toHaveTextContent: (t) => check(t instanceof RegExp ? t.test(text(actual)) : text(actual).includes(t), `expected element text ${fmt(text(actual))} to contain ${fmt(t)}`),
       toHaveValue: (v) => check(equal(actual?.type === "number" ? (actual.value === "" ? null : Number(actual.value)) : actual?.value, v), `expected value ${fmt(actual?.value)} to be ${fmt(v)}`),
+      toHaveFocus: () => check(document.activeElement === actual, "expected element to have focus"),
       toBeDisabled: () => check(!!actual?.disabled, "expected element to be disabled"),
       toBeEnabled: () => check(!actual?.disabled, "expected element to be enabled"),
       toBeChecked: () => check(!!actual?.checked, "expected element to be checked"),
@@ -76,7 +106,20 @@ function expect(actual) {
   m.rejects = new Proxy({}, { get: (_, k) => async (...a) => { let e; try { await actual; } catch (x) { e = x; } if (!e) throw new Error("expected promise to reject"); return expect(() => { throw e; })[k](...a); } });
   return m;
 }
-const jest = { fn: (impl = () => {}) => { const f = (...a) => { f.mock.calls.push(a); return f._impl(...a); }; f._impl = impl; f.mock = { calls: [] }; f.mockReturnValue = (v) => ((f._impl = () => v), f); f.mockImplementation = (g) => ((f._impl = g), f); f.mockResolvedValue = (v) => ((f._impl = () => Promise.resolve(v)), f); return f; } };
+// jest.fn con la API de mocks más usada (incluidas las variantes «Once»)
+const jest = { fn: (impl = () => {}) => {
+  const once = [];
+  const f = function (...a) { f.mock.calls.push(a); f.mock.lastCall = a; const g = once.length ? once.shift() : f._impl; const r = g.apply(this, a); f.mock.results.push({ type: "return", value: r }); return r; };
+  const reset = () => { f.mock.calls = []; f.mock.results = []; f.mock.lastCall = undefined; };
+  f._impl = impl; f.mock = {}; reset(); f._isMockFunction = true;
+  const set = (g) => ((f._impl = g), f), add = (g) => (once.push(g), f);
+  Object.assign(f, {
+    mockImplementation: set, mockReturnValue: (v) => set(() => v), mockResolvedValue: (v) => set(() => Promise.resolve(v)), mockRejectedValue: (e) => set(() => Promise.reject(e)),
+    mockImplementationOnce: add, mockReturnValueOnce: (v) => add(() => v), mockResolvedValueOnce: (v) => add(() => Promise.resolve(v)), mockRejectedValueOnce: (e) => add(() => Promise.reject(e)),
+    mockClear: () => (reset(), f), mockReset: () => (reset(), once.length = 0, (f._impl = () => {}), f),
+  });
+  return f;
+}, spyOn: (obj, k) => { const orig = obj[k], f = jest.fn((...a) => orig.apply(obj, a)); f.mockRestore = () => { obj[k] = orig; }; obj[k] = f; return f; } };
 let prefix = [];
 const describe = (name, fn) => { prefix.push(name); fn(); prefix.pop(); };
 const test = (name, fn) => tests.push({ name: [...prefix, name].join(" › "), fn });
@@ -86,11 +129,11 @@ console.log = (...a) => logs.push(a.map((x) => (typeof x === "string" ? x : fmt(
 
 addEventListener("message", async (ev) => {
   if (ev.source !== parent) return;
-  const { code, tests: testCode } = ev.data || {};
+  const { code, tests: testCode, ts } = ev.data || {};
   const done = (out) => parent.postMessage({ type: "result", ...out, logs: logs.slice(0, 50) }, "*");
   let compiled;
   try {
-    compiled = guardLoops(transformCode(`${code}\n;\n${testCode}`, { transforms: ["jsx"], jsxRuntime: "classic", production: true }).code);
+    compiled = guardLoops(transformCode(`${code}\n;\n${testCode}`, { transforms: ts ? ["typescript", "jsx"] : ["jsx"], jsxRuntime: "classic", production: true }).code);
   } catch (e) { return done({ compileError: e.message }); }
   try {
     // el código del alumno y los tests comparten ámbito, como si los tests estuvieran al final del archivo

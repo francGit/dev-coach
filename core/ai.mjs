@@ -1,7 +1,8 @@
 // Lógica de IA de Dev Coach, común a la app de escritorio (server.mjs) y a la de Android (mobile/api.js):
 // llamadas a Gemini, schemas y prompts. Solo usa fetch y zod, nada de Node.
 import { z } from "zod";
-import { AREAS } from "../public/plan.js";
+import { STANDARD } from "../public/plan.js";
+const AREAS = STANDARD.areas;
 
 // voces Kokoro de inglés americano para el entrevistador
 export const VOICES = ["af_heart", "am_michael", "af_bella", "am_puck"];
@@ -65,6 +66,123 @@ export function createGemini({ key, models = DEFAULT_MODELS }) {
   return gemini;
 }
 
+// ---------- proveedores gratis compatibles con la API de OpenAI (Groq, Cerebras, OpenRouter) ----------
+// modelos preferidos por orden; al primer uso se cruzan con /models del servicio (los nombres cambian a menudo)
+export const PROVIDERS = {
+  groq: { label: "Groq", base: "https://api.groq.com/openai/v1", keyUrl: "https://console.groq.com/keys",
+    prefer: ["openai/gpt-oss-120b", "moonshotai/kimi-k2-instruct-0905", "moonshotai/kimi-k2-instruct", "llama-3.3-70b-versatile", "qwen/qwen3-32b"] },
+  cerebras: { label: "Cerebras", base: "https://api.cerebras.ai/v1", keyUrl: "https://cloud.cerebras.ai",
+    prefer: ["gpt-oss-120b", "qwen-3-235b-a22b-instruct-2507", "zai-glm-4.6", "llama-3.3-70b", "qwen-3-32b"] },
+  openrouter: { label: "OpenRouter", base: "https://openrouter.ai/api/v1", keyUrl: "https://openrouter.ai/settings/keys", free: true,
+    prefer: ["openai/gpt-oss-120b:free", "deepseek/deepseek-chat-v3.1:free", "qwen/qwen3-coder:free", "meta-llama/llama-3.3-70b-instruct:free", "z-ai/glm-4.5-air:free"] },
+};
+const err = (msg, status, code) => Object.assign(new Error(msg), { status, code });
+// el JSON a veces llega entre ``` o con texto alrededor
+const jsonIn = (t) => { const s = t.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, ""); try { return JSON.parse(s); } catch { const a = s.indexOf("{"), b = s.lastIndexOf("}"); return JSON.parse(s.slice(a, b + 1)); } };
+
+export function createOpenAICompat(name, { key, models }) {
+  const P = PROVIDERS[name], cooldown = new Map();
+  const headers = { "content-type": "application/json", authorization: `Bearer ${key}`, ...(name === "openrouter" && { "x-title": "Dev Coach" }) };
+  let list; // modelos disponibles de verdad, en orden de preferencia
+  async function available() {
+    if (models?.length) return models;
+    if (!list) list = (async () => {
+      const r = await fetch(`${P.base}/models`, { headers, signal: AbortSignal.timeout(15000) });
+      if (!r.ok) throw err(`${P.label}: ${r.status === 401 ? "clave no válida" : `error ${r.status}`}`, r.status);
+      const ids = ((await r.json()).data || []).map((m) => m.id);
+      const pick = P.prefer.filter((m) => ids.includes(m));
+      const extra = P.free ? ids.filter((m) => m.endsWith(":free") && /gpt-oss|deepseek|qwen|llama-3\.3|glm|kimi/.test(m) && !pick.includes(m)) : [];
+      const out = [...pick, ...extra].slice(0, 4);
+      if (!out.length) throw err(`${P.label}: no encuentro modelos que sirvan.`, 404);
+      return out;
+    })().catch((e) => { list = null; throw e; });
+    return list;
+  }
+  async function call(model, msgs, schema) {
+    const r = await fetch(`${P.base}/chat/completions`, {
+      method: "POST", headers, signal: AbortSignal.timeout(90000),
+      body: JSON.stringify({ model, messages: msgs, temperature: 0.4, max_tokens: 8000, ...(schema && { response_format: { type: "json_object" } }) }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw err(`${P.label} (${model}): ${d.error?.message || r.status}`, r.status);
+    const text = String(d.choices?.[0]?.message?.content || "").trim();
+    if (!text) throw err(`${P.label} (${model}) no devolvió texto.`, 502);
+    return text;
+  }
+  // { system, messages, schema } como createGemini; el schema va en el prompt y la respuesta se valida con zod
+  return async function openai({ system, messages, schema }) {
+    if (messages.some((m) => Array.isArray(m.content))) throw err(`${P.label} no recibe audio.`, 415, "skip");
+    let sys = system || "";
+    if (schema) { const { $schema, ...js } = z.toJSONSchema(schema); sys += `\n\nAnswer ONLY with one JSON object (no markdown, no comments) that is valid against this JSON Schema:\n${JSON.stringify(js)}`; }
+    const msgs = [...(sys ? [{ role: "system", content: sys.trim() }] : []), ...messages.map((m) => ({ role: m.role, content: m.content }))];
+    let lastErr;
+    const all = await available(), live = all.filter((m) => !(cooldown.get(m) > Date.now()));
+    for (const model of live.length ? live : all) {
+      try {
+        const text = await call(model, msgs, schema);
+        if (!schema) return text;
+        try { return schema.parse(jsonIn(text)); }
+        catch (e) { // un reintento con el error, para que el modelo lo corrija
+          const fixed = await call(model, [...msgs, { role: "assistant", content: text }, { role: "user", content: `That JSON is not valid against the schema: ${String(e.message).slice(0, 1500)}\nReturn the corrected JSON object only.` }], schema);
+          return schema.parse(jsonIn(fixed));
+        }
+      } catch (e) {
+        lastErr = e.name === "TimeoutError" ? err(`${P.label} (${model}) no respondió a tiempo.`, 504) : isNetError(e) ? err("Sin conexión a internet.", 503, "offline") : e;
+        if (lastErr.code === "offline") throw lastErr;
+        if ([401, 403].includes(lastErr.status)) throw lastErr; // la clave no vale: no sirve probar otro modelo
+        cooldown.set(model, Date.now() + (lastErr.status === 429 ? 30 : 3) * 60000);
+        console.warn(lastErr.message, "→ siguiente modelo");
+      }
+    }
+    throw lastErr.status === 429 ? Object.assign(lastErr, { code: "quota" }) : lastErr;
+  };
+}
+
+// Whisper de Groq (gratis): WAV en base64 → texto
+export async function groqTranscribe(key, b64) {
+  const bin = Uint8Array.from(atob(String(b64 || "")), (c) => c.charCodeAt(0));
+  const form = new FormData();
+  form.append("file", new Blob([bin], { type: "audio/wav" }), "audio.wav");
+  form.append("model", "whisper-large-v3-turbo"); form.append("language", "en"); form.append("response_format", "json");
+  form.append("prompt", "Technical job interview about React, Redux, JavaScript, useEffect, APIs.");
+  const r = await fetch(`${PROVIDERS.groq.base}/audio/transcriptions`, { method: "POST", headers: { authorization: `Bearer ${key}` }, body: form, signal: AbortSignal.timeout(60000) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw err(`Groq Whisper: ${d.error?.message || r.status}`, r.status);
+  return String(d.text || "").trim();
+}
+
+// cadena de relevo: Gemini → Groq → Cerebras → OpenRouter (los que tengan clave). Misma firma que createGemini.
+// Si uno está saturado, sin cuota, sin la clave bien o no sabe hacer la petición (audio), contesta el siguiente.
+// args.meta, si viene, recibe qué proveedor contestó
+export const CHAIN = ["gemini", "groq", "cerebras", "openrouter"];
+export const LABELS = { claude: "Claude (tu suscripción)", gemini: "Gemini", groq: "Groq", cerebras: "Cerebras", openrouter: "OpenRouter" };
+// first: proveedores que van delante (en el Mac, Claude por su CLI con la suscripción)
+export function createChain(keys, { geminiModels, first = [] } = {}) {
+  const prov = [...first, ...CHAIN.filter((n) => keys[n]).map((n) => [n, n === "gemini" ? createGemini({ key: keys[n], models: geminiModels }) : createOpenAICompat(n, { key: keys[n] })])];
+  return async function ai(args) {
+    if (!prov.length) throw err("Pon al menos una clave de IA gratis en Ajustes → Proveedores de IA.", 400);
+    const errors = [];
+    for (const [name, fn] of prov) {
+      try {
+        const out = await fn(args);
+        if (args.meta) args.meta.provider = LABELS[name];
+        if (out && typeof out === "object") Object.defineProperty(out, "_provider", { value: LABELS[name], enumerable: true });
+        return out;
+      } catch (e) { errors.push(e); if (e.code !== "skip") console.warn(`${LABELS[name]} falló (${e.message}) → siguiente proveedor`); }
+    }
+    const real = errors.filter((e) => e.code !== "skip");
+    if (real.length && real.every((e) => e.code === "offline")) throw err("Sin conexión a internet: esta parte necesita la IA.", 503, "offline");
+    if (real.some((e) => e.code === "quota" || e.status === 429 || e.status === 503)) throw err(`Todos los proveedores de IA están saturados o sin cuota ahora (${real.map((e) => e.message.split(":")[0]).join(", ")}). Se recuperan solos; prueba en unos minutos o añade otro proveedor en Ajustes.`, 429, "quota");
+    throw real.at(-1) || errors.at(-1);
+  };
+}
+// prueba una clave con una petición mínima
+export async function testProvider(name, key) {
+  const fn = name === "gemini" ? createGemini({ key }) : createOpenAICompat(name, { key });
+  const out = await fn({ messages: [{ role: "user", content: "Reply with the single word: ok" }] });
+  if (!/ok/i.test(out)) throw err(`${LABELS[name]} respondió algo raro.`, 502);
+}
+
 // transcripción de un WAV en base64 con Gemini (respaldo en el Mac; la única en Android)
 export const TRANSCRIBE_PROMPT = "Transcribe exactly what this English learner says in a technical job interview, keeping their grammar mistakes. Spell technical terms correctly (React, useEffect, Redux, JavaScript, API...). Output only the transcript, no quotes or comments. If there is no speech, output nothing.";
 export const geminiTranscribe = (gemini, audio, prompt = TRANSCRIBE_PROMPT) =>
@@ -76,8 +194,9 @@ export const splitDialogue = (t) => (/^\s*A:/.test(t) ? t.replace(/\s+(?=[AB]:)/
 
 
 // ---------- schemas ----------
-const AreaId = z.enum(AREAS.map((a) => a.id));
-const areaList = (ids) => AREAS.filter((a) => !ids?.length || ids.includes(a.id)).map((a) => `- ${a.id}: ${a.label} (${a.desc})`).join("\n");
+const AreaId = z.string().describe("An area id from the list given");
+// áreas del plan vigente (estándar o a medida): las manda la app como { id, label, desc }; si no, las estándar
+const areaList = (defs) => (defs?.length ? defs : AREAS).map((a) => (typeof a === "string" ? AREAS.find((x) => x.id === a) || { id: a, label: a, desc: "" } : a)).map((a) => `- ${a.id}: ${a.label}${a.desc ? ` (${a.desc})` : ""}`).join("\n");
 const COACH = "You are a senior front-end engineer who mentors Spanish-speaking developers to get hired as Junior React Developers at international companies (remote, English-speaking teams). Technical content and code are in English, as at work; explanations for the learner are in Spanish.";
 
 const Question = z.object({
@@ -160,6 +279,24 @@ const JobFit = z.object({
   extras_es: z.array(z.string()).describe("Requirements that fall outside the areas (e.g. TypeScript, Next.js, years of experience), Spanish; empty if none"),
   english_es: z.string().describe("English level the job needs, Spanish, one sentence"),
 });
+const PlanWeek = z.object({
+  theme: z.string().describe("Week theme, Spanish, short"),
+  focus: z.array(AreaId).describe("1-3 area ids practised this week (theory and code come from these)"),
+  topics: z.string().describe("Concrete topics of the week, comma-separated, Spanish with English technical terms"),
+  interview: z.array(z.string()).describe("Exactly 3 interview questions in English on this week's topics"),
+  milestone: z.object({ title: z.string().describe("Spanish"), tasks: z.array(z.string()).describe("Exactly 4 concrete, checkable tasks for the portfolio project, Spanish") }),
+});
+const CustomPlan = z.object({
+  title: z.string().describe("Plan title in Spanish, e.g. 'Frontend React en fintech · 6 semanas'"),
+  project: z.object({ name: z.string().describe("Portfolio project name"), pitch_es: z.string().describe("What it is and its stack, Spanish, one sentence") }),
+  extraAreas: z.array(z.object({
+    id: z.string().describe("Short lowercase id, letters only, e.g. 'typescript', 'nextjs'"),
+    label: z.string(), desc: z.string().describe("Spanish: what it covers"),
+    weight: z.number().describe("1 nice to have, 2 important, 3 must have"),
+    kind: z.enum(["ts", "js", "react", "theory"]).describe("ts: coding exercises in TypeScript; js/react: JS or React exercises; theory: questions only (tools, frameworks that cannot run in a browser sandbox)"),
+  })).describe("Skills the ad asks for that are not in the existing areas (TypeScript, Next.js, Vue, Tailwind...). Not years of experience or soft skills. Empty if none"),
+  weeks: z.array(PlanWeek),
+});
 const ProjectReview = z.object({
   approve: z.boolean().describe("Would you approve this milestone as a senior reviewer?"),
   score: z.number().describe("0-100 for this milestone"),
@@ -175,7 +312,7 @@ const ProjectReview = z.object({
 });
 
 function interviewerSystem({ topics, level, mock }) {
-  return `You are a friendly but rigorous interviewer at an international software company, hiring a Junior React Developer for a remote, English-speaking team. The candidate is a Spanish speaker (English about ${level || "B1"}).
+  return `You are Alex, a senior frontend engineer and a friendly but rigorous interviewer at an international software company (this is a practice role-play the candidate set up: introduce yourself as Alex and stay in character), hiring a Junior React Developer for a remote, English-speaking team. The candidate is a Spanish speaker (English about ${level || "B1"}).
 ${mock ? "This is a full 30-minute mock interview: a short intro, then behavioral, JavaScript, React, Redux/state, testing/performance questions, one small live-reasoning question (no code editor: they explain the approach), and finally ask if they have questions for you." : `Focus on: ${topics}.`}
 Ask ONE question at a time. Keep each turn to 1-3 short spoken sentences (it will be read aloud): no lists, no code blocks, no markdown.
 If an answer is vague, wrong or too short, ask a natural follow-up ("Can you give me an example?", "What would happen if…?") before moving on. Do not give feedback or correct mistakes during the interview — that comes later.
@@ -190,7 +327,7 @@ export function makeAI({ json, chatReply }) {
     async quiz(b) {
       const out = await json({ schema: Quiz, effort: "low", system: COACH, messages: [{ role: "user", content:
         `Write ${Math.min(24, Number(b.n) || 6)} theory questions for a Junior React Developer interview or technical test.
-Areas (distribute the questions evenly${b.perArea ? `, exactly ${b.perArea} per area` : ""}):\n${areaList(b.areas)}
+Areas (distribute the questions evenly${b.perArea ? `, exactly ${b.perArea} per area` : ""}; use exactly these ids in "area"):\n${areaList(b.areas)}
 ${b.topics ? `This week's topics: ${b.topics}.\n` : ""}Difficulty: ${b.level || "junior"}. Mix about 2/3 multiple choice and 1/3 short answer. Prefer practical questions: predict the output of a snippet, spot the bug, choose the right approach, explain a concept as in an interview.
 ${b.weak ? `The learner recently struggled with: ${String(b.weak).slice(0, 600)}. Include questions on that.\n` : ""}${b.avoid?.length ? `Do not repeat these questions: ${b.avoid.slice(-30).join(" | ").slice(0, 3000)}` : ""}` }] });
       out.questions.forEach((q) => { if (q.kind === "mc" && !(q.options?.length >= 2)) q.kind = "short"; });
@@ -201,10 +338,10 @@ ${b.weak ? `The learner recently struggled with: ${String(b.weak).slice(0, 600)}
       return json({ schema: ShortGrade, effort: "low", system: `${COACH} Grade each answer fairly as an interviewer for a junior role: the idea matters more than the wording, and English mistakes do not lower the technical score. Return one result per item, in order.`, messages: [{ role: "user", content: items }] });
     },
     async exercise(b) {
-      const kind = { react: "a small React component (with hooks) tested with React Testing Library", redux: "a Redux Toolkit slice and/or selectors (optionally a component connected with react-redux), tested", js: "a pure JavaScript function (or a small class/module object)", theory: "a pure JavaScript function" }[b.kind] || "a pure JavaScript function";
+      const kind = { react: "a small React component (with hooks) tested with React Testing Library", redux: "a Redux Toolkit slice and/or selectors (optionally a component connected with react-redux), tested", js: "a pure JavaScript function (or a small class/module object)", ts: "TypeScript code (typed function or React component with typed props, interfaces/generics/union types); the starter, tests and solution are TypeScript; types are stripped before running, not type-checked, so tests check behaviour", theory: "a pure JavaScript function" }[b.kind] || "a pure JavaScript function";
       return json({ schema: Exercise, effort: "medium", system: `${COACH}\n\n${SANDBOX}`, messages: [{ role: "user", content:
         `Create one coding exercise: ${kind}.
-Area: ${areaList([b.area])}
+Area (use this id in "area"): ${areaList([b.areaDef || b.area])}
 ${b.topics ? `This week's topics: ${b.topics}.\n` : ""}Difficulty: ${b.level || "junior"} — the kind of task given in a take-home test or live coding for a Junior React Developer, solvable in 15-25 minutes. Realistic context (requests, users, products, a monthly dashboard...), not abstract puzzles.
 ${b.avoid?.length ? `Do not repeat these: ${b.avoid.slice(-15).join(" | ")}.\n` : ""}${b.retry ? `A previous attempt was rejected because ${b.retry}. Make sure the solution passes every test, using only the sandbox API.\n` : ""}` }] });
     },
@@ -215,10 +352,11 @@ ${b.avoid?.length ? `Do not repeat these: ${b.avoid.slice(-15).join(" | ")}.\n` 
     async chat(b) {
       const history = (b.history || []).slice(-40).map((m) => ({ role: m.role, content: String(m.content) }));
       if (history[0]?.role !== "user") history.unshift({ role: "user", content: "(Start the interview: greet the candidate, introduce yourself in one sentence and ask the first question.)" });
-      return { reply: await chatReply({ system: interviewerSystem(b), messages: history }) };
+      const meta = {};
+      return { reply: await chatReply({ system: interviewerSystem(b), messages: history, meta }), _provider: meta.provider };
     },
     async interviewGrade(b) {
-      return json({ schema: InterviewGrade, effort: "medium", system: `${COACH} You assess a practice interview. The CANDIDATE lines come from speech recognition: ignore punctuation and treat obvious mis-transcriptions of technical words charitably. Be honest: a junior interview is passed with correct fundamentals, clear examples and understandable English.`, messages: [{ role: "user", content: `Interview focus: ${b.topics || "full mock interview"}\n\n${lines(b.history)}` }] });
+      return json({ schema: InterviewGrade, effort: "medium", system: `${COACH} Areas (use these ids in "areas"):\n${areaList(b.areas)}\nYou assess a practice interview. The CANDIDATE lines come from speech recognition: ignore punctuation and treat obvious mis-transcriptions of technical words charitably. Be honest: a junior interview is passed with correct fundamentals, clear examples and understandable English.`, messages: [{ role: "user", content: `Interview focus: ${b.topics || "full mock interview"}\n\n${lines(b.history)}` }] });
     },
     async diagnose(b) {
       const areas = (b.areas || []).map((a) => `${a.label}: ${a.pct}% (${a.ok}/${a.of})`).join("\n");
@@ -226,12 +364,67 @@ ${b.avoid?.length ? `Do not repeat these: ${b.avoid.slice(-15).join(" | ")}.\n` 
         `Placement test for the 8-week Junior React Developer plan.\nTheory results by area:\n${areas}\n\nCoding exercise: ${b.code ? `${b.code.passed}/${b.code.total} tests passed${b.code.gaveUp ? " (gave up)" : ""}.\nTask: ${String(b.code.prompt || "").slice(0, 1200)}\nCode:\n${String(b.code.code || "").slice(0, 4000)}` : "not done"}\n\nSpoken interview answer in English to "${b.spoken?.question || ""}":\n${String(b.spoken?.text || "(no answer)").slice(0, 3000)}` }] });
     },
     async job(b) {
-      return json({ schema: JobFit, effort: "low", system: COACH, messages: [{ role: "user", content: `Map this job ad to the areas.\nAreas:\n${areaList()}\n\nJOB AD:\n${String(b.text || "").slice(0, 8000)}` }] });
+      return json({ schema: JobFit, effort: "low", system: COACH, messages: [{ role: "user", content: `Map this job ad to the areas (use exactly these ids). Anything the ad asks for that does not fit an area goes to extras_es.\nAreas:\n${areaList(b.areas)}\n\nJOB AD:\n${String(b.text || "").slice(0, 8000)}` }] });
+    },
+    // plan a medida de la oferta: semanas según lo que pide y lo que le falta al alumno. Se valida y se reintenta una vez
+    async plan(b) {
+      const n = Math.max(4, Math.min(12, Math.round(Number(b.weeks) || 8)));
+      const W = b.job?.weights || {};
+      const ready = (b.readiness || []).map((a) => `- ${a.id}: ${a.pct == null ? "no data" : `${a.pct}/100`}`).join("\n");
+      const std = STANDARD.weeks.map((w, i) => `${i + 1}. ${w.theme} [${w.focus.join(", ")}] — ${w.milestone.title}`).join("\n");
+      const ask = `Design a ${n}-week study plan (exactly ${n} weeks) so this learner gets hired for this job. About 75 minutes a day: theory, a coding exercise, an English interview, flashcard review and the portfolio project.
+Rules:
+- More weeks and earlier for what the job weighs most and the learner knows least; areas already at 75+ only get a light review inside other weeks.
+- Every area with weight 3 must be the focus of at least one week. Order from fundamentals to advanced; the last week is mock interviews and polishing the portfolio.
+- If the ad asks for a skill not covered by the areas (e.g. TypeScript, Next.js, Vue), add it in extraAreas and use its id in focus.
+- One portfolio project for the whole plan, close to the company's domain if the ad suggests one, built milestone by milestone (week 1 sets it up, the last week deploys it).
+- focus only uses ids from the areas list or from your extraAreas.
+
+JOB: ${b.job?.title || "Junior React Developer"}
+Weights by area (3 must have … 0 not asked): ${Object.entries(W).map(([k, v]) => `${k}:${v}`).join(", ") || "use the default weights"}
+Other requirements in the ad: ${(b.job?.extras || []).join("; ") || "none"}
+${b.job?.text ? `AD TEXT:\n${String(b.job.text).slice(0, 5000)}\n` : ""}
+Areas:
+${areaList()}
+
+Learner's readiness by area (0-100):
+${ready || "no results yet"}
+Placement: ${b.placement ? `${b.placement.level}, English ${b.placement.english_cefr}` : "not taken"}
+
+Reference: the standard 8-week plan (adapt, do not copy blindly):
+${std}`;
+      const check = (p) => {
+        const ids = new Set([...AREAS.map((a) => a.id), ...p.extraAreas.map((a) => a.id)]), errs = [];
+        if (p.weeks.length !== n) errs.push(`it must have exactly ${n} weeks, it has ${p.weeks.length}`);
+        p.weeks.forEach((w, i) => {
+          const bad = w.focus.filter((id) => !ids.has(id));
+          if (bad.length) errs.push(`week ${i + 1} uses unknown area ids: ${bad.join(", ")}`);
+          if (!w.focus.length) errs.push(`week ${i + 1} has no focus`);
+          if (w.milestone.tasks.length < 3) errs.push(`week ${i + 1} milestone needs 4 tasks`);
+        });
+        const must = [...AREAS.filter((a) => (W[a.id] ?? a.weight) >= 3 && a.id !== "english"), ...p.extraAreas.filter((a) => a.weight >= 3)].map((a) => a.id);
+        const missing = must.filter((id) => !p.weeks.some((w) => w.focus.includes(id)));
+        if (missing.length) errs.push(`these must-have areas are never in focus: ${missing.join(", ")}`);
+        return errs;
+      };
+      const messages = [{ role: "user", content: ask }];
+      let p = await json({ schema: CustomPlan, effort: "medium", system: COACH, messages });
+      let errs = check(p);
+      if (errs.length) {
+        p = await json({ schema: CustomPlan, effort: "medium", system: COACH, messages: [...messages, { role: "assistant", content: JSON.stringify(p) }, { role: "user", content: `Fix these problems and return the whole plan again: ${errs.join("; ")}` }] });
+        errs = check(p);
+        if (errs.length) throw Object.assign(new Error(`El plan generado no cuadra (${errs.join("; ")}). Prueba «Regenerar».`), { status: 502 });
+      }
+      // ids de áreas nuevas limpios (se usan como claves), aplicados también a las semanas
+      const extra = new Set(p.extraAreas.map((a) => a.id)), norm = (id) => (extra.has(id) ? `x${id.toLowerCase().replace(/[^a-z0-9]/g, "")}` : id);
+      p.extraAreas = p.extraAreas.map((a) => ({ ...a, id: norm(a.id), weight: Math.max(1, Math.min(3, Math.round(a.weight))) }));
+      p.weeks = p.weeks.map((w) => ({ ...w, focus: w.focus.map(norm), interview: w.interview.slice(0, 3), milestone: { ...w.milestone, tasks: w.milestone.tasks.slice(0, 4) } }));
+      return p;
     },
     async projectReview(b) {
       const files = (b.files || []).map((f) => `--- ${f.path}\n${f.content}`).join("\n\n").slice(0, 90000);
       return json({ schema: ProjectReview, effort: "medium", system: `${COACH} You review a portfolio project milestone like a pull request. Base every checklist item only on evidence in the files shown; if a file you would need is not included, say so in note_es.`, messages: [{ role: "user", content:
-        `Project: "Monthly requests platform" (React + Redux Toolkit + tests), built by a learner to show in job applications.\nMilestone: ${b.milestone?.title}\nTasks:\n${(b.milestone?.tasks || []).map((t, i) => `${i + 1}. ${t}`).join("\n")}\n\nREPOSITORY TREE (partial):\n${String(b.tree || "").slice(0, 6000)}\n\nFILES:\n${files}` }] });
+        `Project: "${b.project?.name || "Monthly requests platform"}" (${b.project?.pitch || "React + Redux Toolkit + tests"}), built by a learner to show in job applications.\nMilestone: ${b.milestone?.title}\nTasks:\n${(b.milestone?.tasks || []).map((t, i) => `${i + 1}. ${t}`).join("\n")}\n\nREPOSITORY TREE (partial):\n${String(b.tree || "").slice(0, 6000)}\n\nFILES:\n${files}` }] });
     },
   };
 }

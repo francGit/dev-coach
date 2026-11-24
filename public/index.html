@@ -143,7 +143,11 @@
   .amap b { text-align:right; } .amap .low i { background:var(--bad); } .amap .ok i { background:var(--ok); }
   @media (max-width: 560px) { .amap li { grid-template-columns:1fr 56px; } .amap .crit-bar { grid-column:1 / -1; grid-row:2; } }
   .ready { padding:14px 16px; border-radius:14px; background:var(--soft); } .ready.yes { background:color-mix(in srgb, var(--ok) 16%, var(--card)); }
-  iframe.sandbox { position:absolute; width:1px; height:1px; border:0; left:-9999px; }
+  /* dentro de la ventana (2 px, transparente): fuera de pantalla Chrome retrasa sus temporizadores a ~1 s */
+  .sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+  .prov { border-top:1px solid var(--line, #e5e5ef); padding-top:8px; margin-top:8px; }
+  .prov input { flex:1; min-width:200px; }
+  iframe.sandbox { position:fixed; right:0; bottom:0; width:2px; height:2px; border:0; opacity:0; pointer-events:none; }
   .net { position:fixed; z-index:40; right:16px; bottom:16px; max-width:min(560px, calc(100vw - 32px)); display:flex; gap:12px; align-items:flex-start; padding:14px 16px; border-radius:14px; background:var(--yellow); color:#1a1233; box-shadow:var(--shadow); }
   .net[hidden] { display:none; } .net p { margin:0; } .net button { flex:none; min-width:44px; }
   .sum-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(160px, 1fr)); gap:12px; margin:12px 0 16px; }

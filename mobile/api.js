@@ -6,7 +6,7 @@ import { Filesystem, Directory, Encoding } from "@capacitor/filesystem";
 import { Preferences } from "@capacitor/preferences";
 import { TextToSpeech } from "@capacitor-community/text-to-speech";
 import { SpeechRecognition } from "@capacitor-community/speech-recognition";
-import { createGemini, geminiTranscribe, makeAI, VOICES, ttsParts } from "../core/ai.mjs";
+import { CHAIN, LABELS, PROVIDERS, createChain, geminiTranscribe, groqTranscribe, makeAI, testProvider, VOICES, ttsParts } from "../core/ai.mjs";
 
 const CloudFile = registerPlugin("CloudFile"); // android/…/CloudFilePlugin.java
 
@@ -21,10 +21,32 @@ if (Capacitor.isNativePlatform()) {
   const remove = (path) => Filesystem.deleteFile({ path, directory: Directory.Data }).catch(() => {});
 
   // ---------- clave de Gemini ----------
-  let key = "", gemini = createGemini({ key });
-  const ready = Preferences.get({ key: "gemini" }).then(({ value }) => { key = value || ""; gemini = createGemini({ key }); });
-  const needKey = () => key || fail(400, "Pon tu clave de Gemini en Ajustes → Clave de Gemini.");
-  const AI = makeAI({ json: (a) => (needKey(), gemini(a)), chatReply: (a) => (needKey(), gemini(a)) });
+  // claves de los proveedores gratis (Gemini → Groq → Cerebras → OpenRouter), guardadas solo en este teléfono
+  const pref = (n) => (n === "gemini" ? "gemini" : `key.${n}`); // «gemini»: el nombre de siempre
+  let keys = {}, chain = createChain(keys);
+  const ready = Promise.all(CHAIN.map(async (n) => [n, (await Preferences.get({ key: pref(n) })).value || ""]))
+    .then((kv) => { keys = Object.fromEntries(kv); chain = createChain(keys); });
+  const hasKey = () => CHAIN.some((n) => keys[n]);
+  const needKey = () => hasKey() || fail(400, "Pon una clave de IA gratis en Ajustes → Proveedores de IA.");
+  const AI = makeAI({ json: (a) => (needKey(), chain(a)), chatReply: (a) => (needKey(), chain(a)) });
+  async function keysRoute(b) {
+    if (b.test) { await testProvider(b.test, b.key || keys[b.test] || ""); return { ok: true }; }
+    if (b.set) {
+      for (const [n, v] of Object.entries(b.set)) {
+        if (!CHAIN.includes(n)) fail(400, "Proveedor desconocido.");
+        const val = String(v || "").trim();
+        keys[n] = val;
+        await (val ? Preferences.set({ key: pref(n), value: val }) : Preferences.remove({ key: pref(n) }));
+      }
+      chain = createChain(keys);
+    }
+    return { providers: CHAIN.map((n) => ({ id: n, label: LABELS[n], set: !!keys[n], url: PROVIDERS[n]?.keyUrl || "https://aistudio.google.com/apikey" })) };
+  }
+  async function transcribe({ audio }) {
+    if (keys.gemini) try { return { text: await geminiTranscribe(chain, audio) }; } catch (e) { if (!keys.groq) throw e; }
+    if (keys.groq) return { text: await groqTranscribe(keys.groq, audio) };
+    fail(400, "Para dictar hace falta la clave de Gemini o de Groq (Ajustes → Proveedores de IA).");
+  }
 
   // ---------- perfiles (como en el Mac: PIN opcional, 5 fallos → 30 s de espera) ----------
   let active = Number(sessionStorage.getItem("dev.active")) || null, failures = 0, lockedUntil = 0;
@@ -188,12 +210,12 @@ if (Capacitor.isNativePlatform()) {
   }
 
   const routes = {
-    "/api/config": () => ({ provider: "gemini", mobile: true, transcribe: !!key, tts: true, voices: VOICES }),
+    "/api/config": () => ({ provider: hasKey() ? "free" : "none", mobile: true, transcribe: !!(keys.gemini || keys.groq), tts: true, voices: VOICES }),
     "/api/profiles": profilesList, "/api/profiles/create": profileCreate, "/api/profiles/update": profileUpdate,
     "/api/login": login, "/api/logout": logout,
     "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore,
     "/api/cloud/now": async () => ({ cloud: await cloudWrite(me()) }), "/api/cloud/pull": async () => ({ changed: await cloudPull(me()) }),
-    "/api/transcribe": async ({ audio }) => ({ text: (needKey(), await geminiTranscribe(gemini, audio)) }),
+    "/api/transcribe": transcribe, "/api/keys": keysRoute, "/api/plan": AI.plan,
     "/api/tts": tts,
     "/api/quiz": AI.quiz, "/api/theory/grade": AI.theoryGrade, "/api/exercise": AI.exercise, "/api/code/review": AI.codeReview,
     "/api/chat": AI.chat, "/api/interview/grade": AI.interviewGrade, "/api/diagnose": AI.diagnose, "/api/job": AI.job, "/api/project/review": AI.projectReview,
@@ -279,14 +301,6 @@ if (Capacitor.isNativePlatform()) {
       }
     },
     stop() { speaking++; TextToSpeech.stop().catch(() => {}); },
-    hasKey: () => !!key,
-    async setKey(k) {
-      k = String(k || "").trim();
-      const test = createGemini({ key: k });
-      await test({ messages: [{ role: "user", content: "Reply with: ok" }] }); // falla si la clave no sirve
-      key = k; gemini = test;
-      await Preferences.set({ key: "gemini", value: k });
-    },
     async linkDrive() {
       const id = me(), r = await CloudFile.pick();
       await Preferences.set({ key: `cloud.${id}`, value: r.uri });

@@ -5,12 +5,12 @@ import { oneDark } from "@codemirror/theme-one-dark";
 import { keymap } from "@codemirror/view";
 import { indentWithTab } from "@codemirror/commands";
 
-export function createEditor(parent, doc, { label = "Editor de código", onRun, onChange } = {}) {
+export function createEditor(parent, doc, { label = "Editor de código", onRun, onChange, ts = false } = {}) {
   const dark = matchMedia("(prefers-color-scheme: dark)").matches;
   const view = new EditorView({
     doc, parent,
     extensions: [
-      basicSetup, javascript({ jsx: true }), ...(dark ? [oneDark] : []),
+      basicSetup, javascript({ jsx: true, typescript: ts }), ...(dark ? [oneDark] : []),
       // Tab indenta; Esc y luego Tab salen del editor (teclado accesible). ⌘/Ctrl+Enter ejecuta los tests
       keymap.of([{ key: "Mod-Enter", run: () => (onRun?.(), true) }, indentWithTab]),
       EditorView.contentAttributes.of({ "aria-label": label }),

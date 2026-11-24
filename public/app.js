@@ -1,4 +1,4 @@
-import { AREAS, AREA, WEEKS, DAILY, DAYS } from "./plan.js";
+import { AREAS, AREA, WEEKS, DAILY, DAYS, STANDARD, usePlan } from "./plan.js";
 import { weekSummary, summaryText, summaryDelta, readiness, weights, verdict } from "./summary.js";
 import { createEditor } from "./editor.js";
 
@@ -72,6 +72,8 @@ const ME = PROFILES.profiles.find((p) => p.id === PROFILES.active);
 const LOCAL = `${KEY}.${ME.id}`; // copia rápida por perfil
 const stored = await post("/api/state/get", {}).catch(() => ({}));
 const S = Object.assign(DEFAULTS(), stored.state || {});
+usePlan(S);
+if (S.plan) document.querySelectorAll(".brand small").forEach((e) => (e.textContent = `Plan a medida · ${S.plan.weeks.length} semanas`));
 let saveTimer;
 // guarda ya lo pendiente, cierra la sesión y vuelve a la pantalla de perfiles
 async function logout() {
@@ -398,20 +400,24 @@ const spin = (t) => `<p class="status muted" role="status"><span class="spinner"
 const weekFocus = (w = currentWeek()) => WEEKS[w].focus.map((id) => AREA[id]);
 // el área más floja (o sin datos) entre las candidatas: el plan insiste donde más falta
 const weakest = (list) => [...list].sort((a, b) => (readiness(S, a.id)?.pct ?? -1) - (readiness(S, b.id)?.pct ?? -1))[0];
-const CODABLE = AREAS.filter((a) => ["js", "react", "redux"].includes(a.kind));
+// áreas como las necesita la IA (incluidas las nuevas de un plan a medida, que no conoce)
+const areaDef = (id) => (AREA[id] ? { id, label: AREA[id].label, desc: AREA[id].desc } : id);
+const CODABLE = AREAS.filter((a) => ["js", "react", "redux", "ts"].includes(a.kind));
 const areaOptions = (list, sel) => list.map((a) => `<option value="${a.id}" ${a.id === sel ? "selected" : ""}>${esc(a.label)}</option>`).join("");
 
 // ---------- sandbox: ejecuta código + tests en un iframe aislado (public/sandbox.html) ----------
 // un iframe nuevo por ejecución: nada queda de la anterior. Si no termina en `ms`, se elimina
-function runSandbox(code, tests, ms = 15000) {
+// ts: el código y los tests son TypeScript (áreas con kind "ts")
+function runSandbox(code, tests, ts = false, ms = 15000) {
   return new Promise((resolve) => {
     const f = document.createElement("iframe");
-    f.className = "sandbox"; f.setAttribute("sandbox", "allow-scripts"); f.setAttribute("aria-hidden", "true"); f.tabIndex = -1; f.title = "Ejecución de tests";
+    // allow-forms: para que llegue el evento submit; la CSP del sandbox (form-action 'none') impide enviarlo
+    f.className = "sandbox"; f.setAttribute("sandbox", "allow-scripts allow-forms"); f.setAttribute("aria-hidden", "true"); f.tabIndex = -1; f.title = "Ejecución de tests";
     let timer;
     const end = (out) => { clearTimeout(timer); removeEventListener("message", on); f.remove(); resolve(out); };
     const on = (ev) => {
       if (ev.source !== f.contentWindow) return;
-      if (ev.data?.type === "ready") { clearTimeout(timer); f.contentWindow.postMessage({ code, tests }, "*"); timer = setTimeout(() => end({ timeout: true }), ms); }
+      if (ev.data?.type === "ready") { clearTimeout(timer); f.contentWindow.postMessage({ code, tests, ts }, "*"); timer = setTimeout(() => end({ timeout: true }), ms); }
       else if (ev.data?.type === "result") end(ev.data);
     };
     addEventListener("message", on);
@@ -434,8 +440,8 @@ async function makeExercise(body, onTry) {
   let retry;
   for (let i = 1; i <= 3; i++) {
     onTry?.(i);
-    const x = await api("/api/exercise", { ...body, retry, avoid: (S.seenEx || []).slice(-15) });
-    const ok = tally(await runSandbox(x.solution, x.tests)), bad = tally(await runSandbox(x.starter, x.tests));
+    const x = await api("/api/exercise", { ...body, areaDef: areaDef(body.area), retry, avoid: (S.seenEx || []).slice(-15) });
+    const ts = AREA[x.area]?.kind === "ts", ok = tally(await runSandbox(x.solution, x.tests, ts)), bad = tally(await runSandbox(x.starter, x.tests, ts));
     if (ok.total >= 3 && ok.passed === ok.total && bad.passed < bad.total) {
       S.seenEx = [...(S.seenEx || []), x.title].slice(-40); save();
       return x;
@@ -534,14 +540,14 @@ function reminderHTML() {
 let planTab = "weeks"; // pestaña abierta en Plan: weeks | progress | week
 function plan(el) {
   const w = WEEKS[selWeek];
-  const TABS = [["weeks", "Plan de 8 semanas"], ["progress", "Progreso"], ["week", `Semana ${selWeek + 1}`]];
+  const TABS = [["weeks", `Plan de ${WEEKS.length} semanas`], ["progress", "Progreso"], ["week", `Semana ${selWeek + 1}`]];
   const panel = (id) => `role="tabpanel" id="tp-${id}" aria-labelledby="tab-${id}" tabindex="0" ${planTab === id ? "" : "hidden"}`;
   el.innerHTML = `
     ${todayHTML()}
     <div class="tabs" role="tablist" aria-label="Plan">${TABS.map(([id, label]) =>
       `<button role="tab" id="tab-${id}" aria-controls="tp-${id}" aria-selected="${planTab === id}" tabindex="${planTab === id ? 0 : -1}" data-tab="${id}">${esc(label)}</button>`).join("")}</div>
     <section class="card" ${panel("weeks")}>
-      <h2>Tu plan de 8 semanas</h2>
+      <h2>${S.plan ? esc(S.plan.title) : "Tu plan de 8 semanas"}</h2>
       <p class="muted">Semana ${currentWeek() + 1} de ${WEEKS.length} · unos 75 minutos al día: ${daily().map((t) => `${t.label} ${t.min}′`).join(" · ")}.
         Objetivo: ${S.job ? `la oferta «${esc(S.job.title)}»` : "la oferta de Junior React Developer de referencia"} (<a href="#test" data-go-test>cambiar</a>).</p>
       ${S.placement ? `<p>Test inicial (${esc(S.placement.date)}): <strong>${esc(S.placement.level)}</strong> · inglés ${esc(S.placement.english_cefr)} → empezaste en la semana ${off() + 1}.</p>`
@@ -726,7 +732,7 @@ function theory(el) {
     const weakNotes = S.deck.filter((c) => c.box === 0).slice(-5).map((c) => c.front.split("\n")[0]).join(" | ");
     b.disabled = true; st.innerHTML = spin("Preparando preguntas…");
     try {
-      const { questions } = await api("/api/quiz", { areas, n: 6, topics: id ? "" : WEEKS[currentWeek()].topics, level: S.placement?.level || "junior", weak: weakNotes, avoid: S.seenQ || [] });
+      const { questions } = await api("/api/quiz", { areas: areas.map(areaDef), n: 6, topics: id ? "" : WEEKS[currentWeek()].topics, level: S.placement?.level || "junior", weak: weakNotes, avoid: S.seenQ || [] });
       S.cur = { ...(S.cur || {}), theory: questions }; save();
       st.innerHTML = ""; show(questions); $("#t-quiz h2").scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (e) { st.innerHTML = `<p class="status error">${esc(e.message)}</p>`; }
@@ -745,7 +751,7 @@ function exerciseUI(box, x, { draft, onDraft, review = true, onDone }) {
     <div class="row"><button class="primary" id="run">Ejecutar tests</button><span class="muted">⌘/Ctrl + Enter</span>
       <button class="secondary" id="hint">Pista (${x.hints_es.length})</button><button class="secondary" id="giveup">Ver la solución</button></div>
     <div id="hints"></div><div id="out" aria-live="polite"></div><div id="rv"></div></section>`;
-  const ed = createEditor($("#ed", box), draft ?? x.starter, { label: `Código: ${x.title}`, onRun: () => $("#run", box).click(), onChange: onDraft });
+  const ed = createEditor($("#ed", box), draft ?? x.starter, { label: `Código: ${x.title}`, onRun: () => $("#run", box).click(), onChange: onDraft, ts: AREA[x.area]?.kind === "ts" });
   $("#hint", box).onclick = () => {
     if (hints >= x.hints_es.length) return;
     $("#hints", box).insertAdjacentHTML("beforeend", `<p class="adapt">${ICON.target} <span>Pista ${hints + 1}: ${md(x.hints_es[hints]).replace(/^<p>|<\/p>$/g, "")}</span></p>`);
@@ -760,7 +766,7 @@ function exerciseUI(box, x, { draft, onDraft, review = true, onDone }) {
   $("#run", box).onclick = async () => {
     const b = $("#run", box); b.disabled = true;
     $("#out", box).innerHTML = spin("Ejecutando tests…");
-    const code = ed.get(), r = await runSandbox(code, x.tests), t = tally(r);
+    const code = ed.get(), r = await runSandbox(code, x.tests, AREA[x.area]?.kind === "ts"), t = tally(r);
     b.disabled = false; last = { ...t, code };
     $("#out", box).innerHTML = testsHTML(r);
     if (t.total && t.passed === t.total) {
@@ -917,7 +923,7 @@ function interview(el) {
     if (!on) { done.hidden = true; meter.hidden = true; listenOnce.cancel?.(); stopAudio(); }
   }
   async function handsLoop() {
-    if (!SR && !CFG.transcribe) { st.className = "status error"; st.textContent = "La entrevista por voz necesita la clave de Gemini."; return setHands(false); }
+    if (!SR && !CFG.transcribe) { st.className = "status error"; st.textContent = "La entrevista por voz necesita la clave de Gemini o de Groq (Ajustes → Proveedores de IA)."; return setHands(false); }
     let misses = 0;
     while (handsFree) {
       while (thinking && handsFree) await sleep(200);
@@ -973,7 +979,7 @@ function interview(el) {
     const fb = $("#fb"); fb.hidden = false; fb.innerHTML = spin("Evaluando tu entrevista…");
     $("#end").disabled = true; fb.scrollIntoView({ behavior: "smooth", block: "start" });
     try {
-      const r = await api("/api/interview/grade", { topics: mock ? "" : topics, history });
+      const r = await api("/api/interview/grade", { topics: mock ? "" : topics, history, areas: AREAS.map((a) => areaDef(a.id)) });
       r.corrections.forEach((c) => addCard(c.original, c.corrected, c.explanation_es));
       r.questions.filter((q) => /falt|incomplet|incorrect|vag|no respond/i.test(q.verdict_es)).slice(0, 3).forEach((q) => addCard(q.question, q.model_answer, "Respuesta modelo de entrevista"));
       addResult({ kind: "interview", area: "english", score: r.score, technical: r.technical, communication: r.communication, cefr: r.english_cefr, areas: r.areas, mock });
@@ -1026,7 +1032,7 @@ function project(el) {
   const wk = selWeek, w = WEEKS[wk], P = (S.project ||= { repo: "", done: {}, reviews: {} }), done = P.done[wk] || [];
   const rv = P.reviews[wk], todayDone = S.days[dayKey()]?.project;
   el.innerHTML = `<section class="card"><h2>Proyecto de portafolio</h2>
-    <p class="muted"><strong>Monthly requests platform</strong>: una app para gestionar solicitudes mensuales (crear, filtrar, ver totales por mes) con React, Redux Toolkit y tests. Cubre lo que pide la oferta y es lo que enseñarás en las entrevistas. Cada semana tiene un hito.</p>
+    <p class="muted">${S.plan ? `<strong>${esc(S.plan.project.name)}</strong>: ${esc(S.plan.project.pitch_es)}` : "<strong>Monthly requests platform</strong>: una app para gestionar solicitudes mensuales (crear, filtrar, ver totales por mes) con React, Redux Toolkit y tests."} Cubre lo que pide la oferta y es lo que enseñarás en las entrevistas. Cada semana tiene un hito.</p>
     <label for="pj-w">Hito</label><select id="pj-w">${WEEKS.map((x, i) => `<option value="${i}" ${i === wk ? "selected" : ""}>Semana ${i + 1}: ${esc(x.milestone.title)}${P.reviews[i]?.approve ? " ✓" : ""}</option>`).join("")}</select>
     <h3>${esc(w.milestone.title)}</h3>
     <ul class="clean" style="list-style:none;padding:0">${w.milestone.tasks.map((t, i) => `<li><label class="row"><input type="checkbox" data-i="${i}" ${done[i] ? "checked" : ""}> ${esc(t)}</label></li>`).join("")}</ul>
@@ -1050,7 +1056,7 @@ function project(el) {
       const repo = paste ? { tree: "", files: [{ path: "(pegado)", content: paste.slice(0, 90000) }] } : await readRepo(P.repo);
       if (!repo.files.length) throw new Error("No encontré archivos de código en el repo (¿está vacío?).");
       st.innerHTML = spin(`Revisando ${repo.files.length} archivos…`);
-      const r = await api("/api/project/review", { milestone: w.milestone, tree: repo.tree, files: repo.files });
+      const r = await api("/api/project/review", { milestone: w.milestone, tree: repo.tree, files: repo.files, project: S.plan && { name: S.plan.project.name, pitch: S.plan.project.pitch_es } });
       P.reviews[wk] = { ...r, date: today() };
       P.done[wk] = r.checklist.map((c) => c.done);
       r.issues.filter((i) => ["blocker", "major"].includes(i.severity)).slice(0, 2).forEach((i) => addCard(`${i.file}: ${i.comment_es}`, i.suggestion || i.comment_es, "Revisión del proyecto"));
@@ -1105,6 +1111,106 @@ function review(el) {
 
 // ---------- Test inicial y análisis de ofertas ----------
 const SPOKEN_Q = "Tell me about a React project you built or worked on: what did it do, how did you manage state, and what was one technical decision you made?";
+// ---------- Ajustes → Proveedores de IA: se usan en cadena; si uno está saturado o sin cupo, contesta el siguiente ----------
+// las claves nunca vuelven a la app: el servidor (o el teléfono) solo dice si están puestas
+async function aiCard(box) {
+  let r;
+  try { r = await post("/api/keys", {}); } catch (e) { box.innerHTML = `<h2>Proveedores de IA</h2><p class="status error">${esc(e.message)}</p>`; return; }
+  const free = { gemini: "también dicta tu voz en el teléfono", groq: "muy rápido; también dicta tu voz en el teléfono", cerebras: "muy rápido", openrouter: "modelos «:free»; último respaldo" };
+  box.innerHTML = `<h2>Proveedores de IA</h2>
+    <p class="muted">Generan las preguntas, los ejercicios, las entrevistas y las revisiones. Se usan en este orden y, si uno está saturado o sin cupo, contesta el siguiente. Tu código lo corrigen siempre los tests del sandbox, no la IA.</p>
+    ${window.MOBILE ? "" : `<h3>Claude con tu suscripción</h3>
+    <p>${r.claude?.found ? (r.claude.on ? "Activado: se usa primero, con tu plan de Claude (Pro o Max), a través de Claude Code ya instalado en este Mac. No usa claves de API ni cobra aparte; gasta el cupo de tu plan." : "Claude Code está instalado, pero desactivado (CLAUDE_SUBSCRIPTION=0 en el .env).") : "No encuentro Claude Code en este Mac. Si tienes Claude Pro o Max, instálalo (claude.com/claude-code), entra con «claude» → /login y reinicia Dev Coach."}</p>
+    ${r.claude?.on ? `<div class="row"><button class="secondary" data-test="claude">Probar</button><span class="status" id="k-claude" role="status"></span></div>` : ""}
+    <h3>Claves gratis</h3>`}
+    <p class="muted">Cada servicio da una clave gratis al crear una cuenta (sin tarjeta). Se guardan solo en este ${window.MOBILE ? "teléfono" : "Mac"}.</p>
+    ${r.providers.map((p) => `<div class="prov">
+      <p><strong>${esc(p.label)}</strong> · ${p.set ? "clave guardada" : "sin clave"} <span class="muted">(${esc(free[p.id] || "")})</span> · <a href="${esc(p.url)}" target="_blank" rel="noopener">Conseguir una clave</a></p>
+      <div class="row"><label class="sr-only" for="k-in-${p.id}">Clave de ${esc(p.label)}</label><input type="password" id="k-in-${p.id}" autocomplete="off" spellcheck="false" placeholder="${p.set ? "Pega otra para cambiarla" : "Pega tu clave"}">
+        <button class="primary" data-save="${p.id}">Probar y guardar</button>${p.set ? `<button class="secondary" data-test="${p.id}">Probar</button><button class="secondary" data-del="${p.id}">Quitar</button>` : ""}</div>
+      <p class="status" id="k-${p.id}" role="status"></p></div>`).join("")}`;
+  const st = (id, cls, html) => { const e = $(`#k-${id}`, box); e.className = `status ${cls}`; e.innerHTML = html; };
+  const busy = (id) => st(id, "muted", `<span class="spinner" aria-hidden="true"></span>Probando…`);
+  box.querySelectorAll("[data-test]").forEach((b) => (b.onclick = async () => {
+    const id = b.dataset.test; busy(id);
+    try { await post("/api/keys", { test: id }); st(id, "good", "Funciona."); } catch (e) { st(id, "error", esc(e.message)); }
+  }));
+  box.querySelectorAll("[data-save]").forEach((b) => (b.onclick = async () => {
+    const id = b.dataset.save, key = $(`#k-in-${id}`, box).value.trim();
+    if (!key) return $(`#k-in-${id}`, box).focus();
+    busy(id);
+    try {
+      await post("/api/keys", { test: id, key }); // primero se prueba: una clave que no sirve no se guarda
+      await post("/api/keys", { set: { [id]: key } });
+      CFG = await (await fetch("/api/config")).json();
+      toast("Clave guardada."); aiCard(box);
+    } catch (e) { st(id, "error", `La clave no funciona: ${esc(e.message)}`); }
+  }));
+  box.querySelectorAll("[data-del]").forEach((b) => (b.onclick = async () => {
+    if (!confirm("¿Quitar esta clave?")) return;
+    await post("/api/keys", { set: { [b.dataset.del]: "" } }); aiCard(box);
+  }));
+}
+
+// ---------- plan a medida: la IA rehace las semanas para la oferta y lo que te falta; se revisa y edita antes de usarlo ----------
+function planCard(box) {
+  const cur = S.plan?.weeks.length || 8;
+  box.innerHTML = `<section class="card"><h2>Plan a medida</h2>
+    <p>La IA rehace las semanas para <strong>${esc(S.job?.title || "la oferta de Junior React de referencia")}</strong> según lo que pide y lo que te falta (tus resultados${S.placement ? " y tu test de nivel" : ""}). Si la oferta pide algo que no está en el plan (TypeScript, Next.js…), lo añade como área nueva. Antes de usarlo puedes revisarlo y editarlo.</p>
+    <p class="muted">Plan actual: <strong>${S.plan ? `${esc(S.plan.title)} (desde ${esc(S.plan.created)})` : "estándar de 8 semanas"}</strong>.${S.job ? "" : " Para adaptarlo a otra oferta, analízala arriba primero."}</p>
+    <div class="row"><label for="pl-n">Semanas que tienes</label>
+      <select id="pl-n">${Array.from({ length: 9 }, (_, i) => i + 4).map((n) => `<option ${n === cur ? "selected" : ""}>${n}</option>`).join("")}</select>
+      <button class="primary" id="pl-go">Crear plan a medida</button>${S.plan ? `<button class="secondary" id="pl-std">Volver al plan estándar</button>` : ""}</div>
+    <div id="pl-out" aria-live="polite"></div></section>`;
+  const out = $("#pl-out", box);
+  // al cambiar de plan: los días vuelven a empezar hoy y los hitos del proyecto se reinician (el repo se conserva);
+  // replaceState guarda antes una copia del progreso, así que el plan anterior se puede recuperar en Ajustes → Copias
+  const switchTo = (plan) => {
+    const next = { ...S, start: today(), weekOffset: plan ? 0 : (S.placement?.start_week || 1) - 1, project: { repo: S.project?.repo || "", done: {}, reviews: {} } };
+    if (plan) next.plan = plan; else delete next.plan;
+    replaceState(next);
+  };
+  $("#pl-std", box)?.addEventListener("click", () => {
+    if (confirm("¿Volver al plan estándar de 8 semanas? Los días vuelven a empezar hoy y los hitos del proyecto se reinician. Tus resultados se conservan y el plan actual queda en las copias.")) switchTo(null);
+  });
+  const gen = async () => {
+    const b = $("#pl-go", box), n = Number($("#pl-n", box).value);
+    b.disabled = true; out.innerHTML = spin(`Diseñando tu plan de ${n} semanas… (puede tardar un minuto)`);
+    try {
+      const p = await api("/api/plan", {
+        weeks: n, placement: S.placement,
+        job: S.job ? { title: S.job.title, weights: S.job.weights, extras: S.job.extras, text: S.job.text } : null,
+        readiness: STANDARD.areas.map((a) => ({ id: a.id, pct: readiness(S, a.id)?.pct ?? null })),
+      });
+      preview(p, n);
+    } catch (e) { out.innerHTML = `<p class="status error">${esc(e.message)}</p>`; }
+    b.disabled = false;
+  };
+  $("#pl-go", box).onclick = gen;
+  function preview(p, n) {
+    const label = (id) => p.extraAreas.find((a) => a.id === id)?.label || AREA[id]?.label || STANDARD.areas.find((a) => a.id === id)?.label || id;
+    out.innerHTML = `<h3>${esc(p.title)}</h3>
+      <p><strong>Proyecto:</strong> ${esc(p.project.name)}. ${esc(p.project.pitch_es)}</p>
+      ${p.extraAreas.length ? `<p><strong>Áreas nuevas:</strong> ${p.extraAreas.map((a) => `${esc(a.label)} ${"★".repeat(a.weight)}`).join(" · ")}</p>` : ""}
+      <p class="muted">Revisa cada semana y cambia lo que quieras: tema, temas e hito.</p>
+      ${p.weeks.map((w, i) => `<details ${i === 0 ? "open" : ""}><summary><strong>Semana ${i + 1}</strong> · ${esc(w.theme)} <span class="muted">(${w.focus.map((id) => esc(label(id))).join(", ")})</span></summary>
+        <label for="pl-t${i}">Tema</label><input id="pl-t${i}" value="${esc(w.theme)}">
+        <label for="pl-p${i}">Temas</label><textarea id="pl-p${i}" rows="2">${esc(w.topics)}</textarea>
+        <label for="pl-m${i}">Hito del proyecto</label><input id="pl-m${i}" value="${esc(w.milestone.title)}">
+        <label for="pl-k${i}">Tareas del hito (una por línea)</label><textarea id="pl-k${i}" rows="4">${esc(w.milestone.tasks.join("\n"))}</textarea>
+        <p class="muted" lang="en">Entrevista: ${w.interview.map(esc).join(" · ")}</p></details>`).join("")}
+      <div class="row" style="margin-top:12px"><button class="primary" id="pl-use">Usar este plan</button><button class="secondary" id="pl-again">Regenerar</button></div>`;
+    $("#pl-again", out).onclick = gen;
+    $("#pl-use", out).onclick = () => {
+      const weeks = p.weeks.map((w, i) => ({ ...w,
+        theme: $(`#pl-t${i}`, out).value.trim() || w.theme, topics: $(`#pl-p${i}`, out).value.trim() || w.topics,
+        milestone: { title: $(`#pl-m${i}`, out).value.trim() || w.milestone.title, tasks: $(`#pl-k${i}`, out).value.split("\n").map((t) => t.trim()).filter(Boolean) } }));
+      if (!confirm(`¿Usar «${p.title}»? Empieza hoy en la semana 1 de ${n}; los hitos del proyecto se reinician. Tus resultados, tarjetas y repo se conservan, y el plan actual queda en las copias.`)) return;
+      switchTo({ title: p.title, project: p.project, extraAreas: p.extraAreas, weeks, created: today() });
+    };
+    $("#pl-use", out).focus();
+  }
+}
 function test(el) {
   const W = weights(S);
   let step = 0, quizOut = [], codeRes = null, spoken = "", exP;
@@ -1122,14 +1228,16 @@ function test(el) {
         <p class="muted">Objetivo actual: <strong>${S.job ? esc(S.job.title) : "oferta de Junior React Developer de referencia"}</strong>${S.job ? ` (${esc(S.job.date)})` : ""}.</p>
         <label for="job">Descripción de la oferta</label><textarea id="job" rows="8" spellcheck="false"></textarea>
         <div class="row" style="margin-top:8px"><button class="primary" id="job-go">Analizar</button>${S.job ? `<button class="secondary" id="job-reset">Volver a la oferta de referencia</button>` : ""}</div>
-        <div id="job-out"></div></section>`;
+        <div id="job-out"></div></section>
+        <div id="plan-card"></div>`;
+      planCard($("#plan-card"));
       $("#go").onclick = async () => {
         const b = $("#go"); b.disabled = true; $("#st0").innerHTML = spin(`Preparando las ${areas.length * 2} preguntas…`);
         // el ejercicio se prepara mientras respondes la teoría
         exP = makeExercise({ area: "react", kind: "react", level: "junior" });
         exP.catch(() => {});
         try {
-          const { questions } = await api("/api/quiz", { areas: areas.map((a) => a.id), perArea: 2, n: areas.length * 2, level: "mixed: from basic to solid junior, to measure the level" });
+          const { questions } = await api("/api/quiz", { areas: areas.map((a) => areaDef(a.id)), perArea: 2, n: areas.length * 2, level: "mixed: from basic to solid junior, to measure the level" });
           step = 1; render(questions);
         } catch (e) { $("#st0").innerHTML = `<p class="status error">${esc(e.message)}</p>`; b.disabled = false; }
       };
@@ -1140,13 +1248,14 @@ function test(el) {
         if (text.length < 80) return $("#job").focus();
         b.disabled = true; out.innerHTML = spin("Analizando la oferta…");
         try {
-          const r = await api("/api/job", { text });
+          const r = await api("/api/job", { text, areas: STANDARD.areas.map((a) => a.id) });
+          r.areas = r.areas.filter((a) => AREA[a.id]);
           const w = Object.fromEntries(AREAS.map((a) => [a.id, 0]));
           r.areas.forEach((a) => (w[a.id] = Math.max(1, Math.min(3, Math.round(a.weight)))));
-          out.innerHTML = `<h3>${esc(r.title)}</h3><ul class="amap">${r.areas.sort((a, b) => b.weight - a.weight).map((a) => `<li><span class="w${w[a.id]}">${esc(AREA[a.id].label)}</span><span class="muted" style="grid-column:span 2">${esc(a.why_es)}</span></li>`).join("")}</ul>
+          out.innerHTML = `<h3>${esc(r.title)}</h3><ul class="amap">${r.areas.sort((a, b) => b.weight - a.weight).map((a) => `<li><span class="w${w[a.id]}">${esc(AREA[a.id]?.label || a.id)}</span><span class="muted" style="grid-column:span 2">${esc(a.why_es)}</span></li>`).join("")}</ul>
             ${r.extras_es.length ? `<p><strong>Fuera del plan:</strong> ${r.extras_es.map(esc).join(" · ")}</p>` : ""}<p class="muted">Inglés: ${esc(r.english_es)}</p>
             <button class="primary" id="job-use">Usar esta oferta como objetivo</button>`;
-          $("#job-use").onclick = () => { S.job = { title: r.title, weights: w, extras: r.extras_es, english: r.english_es, date: today() }; save(); toast("Objetivo actualizado: mira tu mapa en Plan → Progreso."); test(el); };
+          $("#job-use").onclick = () => { S.job = { title: r.title, weights: w, extras: r.extras_es, english: r.english_es, text: text.slice(0, 6000), date: today() }; save(); toast("Objetivo actualizado: mira tu mapa en Plan → Progreso."); test(el); };
         } catch (e) { out.innerHTML = `<p class="status error">${esc(e.message)}</p>`; }
         b.disabled = false;
       };
@@ -1191,16 +1300,20 @@ function test(el) {
       S.placement = { level: r.level, english_cefr: r.english_cefr, start_week: startWeek, date: today(), summary_es: r.summary_es };
       A.forEach((a) => addResult({ kind: "test", area: a.id, score: a.pct }));
       if (codeRes) addResult({ kind: "test", area: "react", score: codeRes.score });
-      S.start = today(); S.weekOffset = startWeek - 1; selWeek = currentWeek(); save();
+      if (!S.plan) { S.start = today(); S.weekOffset = startWeek - 1; selWeek = currentWeek(); }
+      save();
       el.innerHTML = `<section class="card"><h2>Tu nivel para el puesto: ${esc(r.level)}</h2>
         <p>Inglés: <strong>${esc(r.english_cefr)}</strong>${codeRes ? ` · Ejercicio: <strong>${codeRes.passed}/${codeRes.total} tests</strong>` : ""}</p>
         <p>${esc(r.summary_es)}</p>
         <ul class="amap">${A.map((a) => `<li><span>${esc(a.label)}</span><span class="crit-bar ${a.pct >= 70 ? "ok" : a.pct < 50 ? "low" : ""}" role="img" aria-label="${esc(a.label)}: ${a.pct} de 100"><i style="width:${a.pct}%"></i></span><b>${a.pct}</b></li>`).join("")}</ul>
         <h3>Puntos fuertes</h3><ul class="clean">${r.strengths_es.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
         <h3>A reforzar</h3><ul class="clean">${r.weaknesses_es.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
-        <p>Empiezas hoy en la <strong>semana ${startWeek}: ${esc(WEEKS[startWeek - 1].theme)}</strong>. Lo que falles de las semanas anteriores te seguirá apareciendo en Teoría y Repaso.</p>
-        <button class="primary" id="toplan">Ir al plan</button></section>`;
+        ${S.plan ? `<p>Sigues con tu plan a medida (<strong>${esc(S.plan.title)}</strong>). Si estos resultados cambian mucho lo que te falta, rehazlo para que reparta las semanas de nuevo.</p>
+        <div class="row"><button class="primary" id="toplan">Ir al plan</button><button class="secondary" id="replan">Rehacer el plan con estos resultados</button></div></section>`
+        : `<p>Empiezas hoy en la <strong>semana ${startWeek}: ${esc(WEEKS[startWeek - 1].theme)}</strong>. Lo que falles de las semanas anteriores te seguirá apareciendo en Teoría y Repaso.</p>
+        <button class="primary" id="toplan">Ir al plan</button></section>`}`;
       $("#toplan").onclick = () => go("plan");
+      $("#replan")?.addEventListener("click", () => { step = 0; render(); $("#pl-go")?.scrollIntoView({ block: "center" }); $("#pl-go")?.focus(); });
       announce(`Nivel ${r.level}`);
     }).catch((e) => {
       $("#st").innerHTML = `<p class="status error">${esc(e.message)}</p><button class="primary" id="retry">Reintentar</button>`;
@@ -1256,14 +1369,7 @@ function settings(el) {
         Tu progreso actual queda guardado en las copias como «antes de reemplazar», por si te arrepientes.</p>
       <button class="secondary" id="reset">Reiniciar mi plan…</button>
     </section>
-    ${window.MOBILE ? `<section class="card">
-      <h2>Clave de Gemini</h2>
-      <p class="muted">La app del móvil habla directamente con Gemini con tu clave (la misma que usas en el Mac; se crea gratis en aistudio.google.com). Se guarda solo en este teléfono.</p>
-      <p>Estado: <strong>${window.MOBILE.hasKey() ? "clave guardada" : "sin clave: preguntas, ejercicios, entrevistas y revisiones no funcionarán"}</strong></p>
-      <label for="gkey">Nueva clave</label><input type="password" id="gkey" autocomplete="off" spellcheck="false">
-      <div class="row"><button class="primary" id="gkey-save">Probar y guardar</button></div>
-      <p class="status" id="gkey-st" role="status"></p>
-    </section>` : ""}
+    <section class="card" id="ai-card"><h2>Proveedores de IA</h2>${spin("Comprobando…")}</section>
     <section class="card">
       <h2>Copia en la nube</h2>
       ${window.MOBILE ? "" : `<p class="muted">Elige una carpeta que se sincronice: la de <strong>Google Drive para escritorio</strong> (en Finder aparece como «Google Drive»), iCloud Drive o Dropbox.
@@ -1331,13 +1437,9 @@ function settings(el) {
     clShow((await post("/api/backups", {})).cloud);
   });
   $("#cl-now")?.addEventListener("click", clNow);
+  aiCard($("#ai-card"));
   if (window.MOBILE) {
-    const M = window.MOBILE, kSt = $("#gkey-st");
-    $("#gkey-save").onclick = async () => {
-      kSt.className = "status muted"; kSt.innerHTML = `<span class="spinner" aria-hidden="true"></span>Probando la clave…`;
-      try { await M.setKey($("#gkey").value); CFG = await (await fetch("/api/config")).json(); settings(el); toast("Clave guardada."); }
-      catch (e) { kSt.className = "status error"; kSt.textContent = `La clave no funciona: ${e.message}`; }
-    };
+    const M = window.MOBILE;
     M.linked().then((on) => { $("#dr-now").hidden = $("#dr-off").hidden = !on; if (on) $("#dr-link").textContent = "Cambiar archivo…"; });
     $("#dr-link").onclick = async () => {
       try {

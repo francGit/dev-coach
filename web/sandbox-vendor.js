@@ -24,8 +24,15 @@ function guardLoops(code) {
   return code;
 }
 
+// userEvent sin pausa entre teclas: el iframe está oculto y Chrome retrasa sus temporizadores (≈1 s cada uno),
+// así que con la pausa por defecto un type() de 10 letras superaba el límite de 3 s por test
+const fast = (o) => userEvent.setup({ delay: null, ...o });
+const ue = { ...userEvent, setup: fast };
+for (const k of ["click", "dblClick", "tripleClick", "type", "keyboard", "clear", "selectOptions", "deselectOptions", "upload", "hover", "unhover", "tab", "paste", "pointer"])
+  ue[k] = (...a) => fast()[k](...a);
+
 Object.assign(globalThis, {
-  React, ReactDOMClient, RTK, ReactRedux, userEvent, transformCode: transform, guardLoops,
+  React, ReactDOMClient, RTK, ReactRedux, userEvent: ue, transformCode: transform, guardLoops,
   // atajos para no tener que escribir imports
   ...Object.fromEntries(["useState", "useEffect", "useMemo", "useCallback", "useRef", "useReducer", "useContext", "createContext", "memo", "forwardRef", "Fragment", "lazy", "Suspense"].map((k) => [k, React[k]])),
   ...Object.fromEntries(["configureStore", "createSlice", "createAsyncThunk", "createSelector", "combineReducers", "nanoid"].map((k) => [k, RTK[k]])),

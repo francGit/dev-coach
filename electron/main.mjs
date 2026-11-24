@@ -11,7 +11,7 @@ const envFile = path.join(app.getPath("userData"), ".env");
 function loadEnv() {
   if (!existsSync(envFile)) copyFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "../.env.example"), envFile);
   process.loadEnvFile(envFile);
-  return Boolean(process.env.GEMINI_API_KEY || process.env.ANTHROPIC_API_KEY);
+  return ["GEMINI_API_KEY", "GROQ_API_KEY", "CEREBRAS_API_KEY", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY"].some((k) => process.env[k]);
 }
 
 app.whenReady().then(async () => {
@@ -68,7 +68,7 @@ app.whenReady().then(async () => {
 
   // ---------- recordatorio diario ----------
   // la configuración vive en el progreso (SQLite): reminder = { on, time: "HH:MM", atLogin }
-  const { DAILY, DAYS } = await import("../public/plan.js");
+  const { DAILY, usePlan } = await import("../public/plan.js"), plan = await import("../public/plan.js");
   const { weekSummary, summaryText } = await import("../public/summary.js");
   const weekly = new Map(); // perfil → domingo ya resumido
   const notified = new Map(); let loginItem; // perfil → día ya avisado
@@ -78,6 +78,7 @@ app.whenReady().then(async () => {
     if (app.isPackaged && atLogin !== loginItem) { app.setLoginItemSettings({ openAtLogin: atLogin, openAsHidden: true }); loginItem = atLogin; }
     const now = new Date(), hhmm = now.toTimeString().slice(0, 5), local = now.toLocaleDateString("sv");
     for (const { id, name, state: S } of all) {
+      usePlan(S); // semanas y áreas de su plan (estándar o a medida)
       const r = S.reminder;
       if (!r?.on || !/^\d\d:\d\d$/.test(r.time || "") || hhmm < r.time) continue;
       // los domingos, a la misma hora, el resumen de la semana
@@ -94,7 +95,7 @@ app.whenReady().then(async () => {
       // mismo cálculo de día que la app
       const day = Math.max(0, Math.floor((Date.parse(now.toISOString().slice(0, 10)) - Date.parse(S.start)) / 864e5));
       const done = S.days?.[`d${day}`] || {}, left = DAILY.filter((t) => !done[t.id]).map((t) => t.label);
-      if (!left.length || day >= DAYS || !Notification.isSupported()) continue;
+      if (!left.length || day >= plan.DAYS || !Notification.isSupported()) continue;
       const title = left.length === DAILY.length ? "Tu sesión de Dev Coach de hoy te espera" : "Casi terminas la sesión de hoy";
       const n = new Notification({
         title: all.length > 1 ? `${name} · ${title}` : title,

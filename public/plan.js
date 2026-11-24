@@ -3,7 +3,7 @@
 
 // áreas que piden las ofertas de Junior React Developer. weight: cuánto pesa en la oferta de referencia
 // (1 deseable, 2 importante, 3 imprescindible). kind: tipo de ejercicio de código que le corresponde
-export const AREAS = [
+const STD_AREAS = [
   { id: "js", label: "JavaScript ES2015+", desc: "let/const, arrow functions, destructuring, spread, clases, módulos, coerción, this, hoisting y closures", weight: 3, kind: "js" },
   { id: "dsa", label: "Estructuras de datos y lógica", desc: "arrays, objetos, Map/Set, recursión, complejidad, tipos de variables y sus particularidades", weight: 2, kind: "js" },
   { id: "async", label: "Asincronía y APIs", desc: "promesas, async/await, event loop, fetch, REST, JSON, manejo de errores y estados de carga", weight: 3, kind: "js" },
@@ -17,11 +17,10 @@ export const AREAS = [
   { id: "frameworks", label: "Otros frameworks", desc: "Angular (componentes, servicios, DI, RxJS), Backbone (models, views, events) y Marionette; comparación con React", weight: 1, kind: "theory" },
   { id: "english", label: "Inglés técnico", desc: "explicar decisiones técnicas, entrevistas, standups y code reviews en inglés", weight: 3, kind: "talk" },
 ];
-export const AREA = Object.fromEntries(AREAS.map((a) => [a.id, a]));
 
 // 8 semanas. focus: áreas de la semana (la teoría y el código salen de ahí); interview: temas de la entrevista;
 // milestone: hito del proyecto de portafolio
-export const WEEKS = [
+const STD_WEEKS = [
   { theme: "JavaScript moderno y sus particularidades", focus: ["js", "dsa"], topics: "destructuring, spread/rest, closures, this, coerción y ==/===, hoisting, métodos de array (map, filter, reduce)",
     interview: ["Tell me about yourself and your experience with JavaScript", "Explain closures with a real example", "What's the difference between == and ==="],
     milestone: { title: "Arranque del proyecto", tasks: ["Repo público en GitHub con README (qué es, cómo arrancarlo)", "Proyecto Vite + React creado y funcionando", "ESLint y Prettier configurados", "Primer componente: lista de solicitudes con datos de ejemplo"] } },
@@ -57,4 +56,16 @@ export const DAILY = [
   { id: "review", label: "Repaso", min: 5 },
   { id: "project", label: "Proyecto", min: 10 },
 ];
-export const DAYS = WEEKS.length * 7;
+
+// Plan vigente: el estándar o el plan a medida de la oferta (S.plan = { title, weeks, extraAreas, project, created }).
+// Son exportaciones vivas: usePlan(S) las cambia y todos los módulos que las importan ven el plan nuevo.
+export const STANDARD = { areas: STD_AREAS, weeks: STD_WEEKS };
+export let AREAS, AREA, WEEKS, DAYS;
+export function usePlan(S) {
+  const p = S?.plan?.weeks?.length ? S.plan : null;
+  AREAS = p ? [...STD_AREAS, ...(p.extraAreas || []).filter((a) => !STD_AREAS.some((x) => x.id === a.id))] : STD_AREAS;
+  AREA = Object.fromEntries(AREAS.map((a) => [a.id, a]));
+  WEEKS = p ? p.weeks : STD_WEEKS;
+  DAYS = WEEKS.length * 7;
+}
+usePlan(null);

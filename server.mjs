@@ -1,6 +1,8 @@
 import http from "node:http";
 import { readFile, writeFile, mkdir, readdir, rename, unlink } from "node:fs/promises";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { spawn } from "node:child_process";
+import os from "node:os";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
@@ -8,20 +10,55 @@ import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
-import { DEFAULT_MODELS, createGemini, geminiTranscribe, makeAI, VOICES, ttsParts } from "./core/ai.mjs";
+import { DEFAULT_MODELS, CHAIN, LABELS, PROVIDERS, createChain, geminiTranscribe, groqTranscribe, makeAI, testProvider, VOICES, ttsParts } from "./core/ai.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(here, "public");
 try { process.loadEnvFile(path.join(here, ".env")); } catch {} // claves en dev-coach/.env
 const PORT = Number(process.env.PORT) || 5183;
 const MODEL = "claude-opus-5-5";
-const GEMINI_KEY = process.env.GEMINI_API_KEY;
 // en orden: si uno está saturado (503), sin cuota (429) o no responde, se prueba el siguiente
 const GEMINI_MODELS = process.env.GEMINI_MODEL ? process.env.GEMINI_MODEL.split(",").map((m) => m.trim()).filter(Boolean) : DEFAULT_MODELS;
-const GEMINI_MODEL = GEMINI_MODELS[0];
-const client = GEMINI_KEY ? null : new Anthropic();
 
-const gemini = createGemini({ key: GEMINI_KEY, models: GEMINI_MODELS });
+// proveedores gratis en cadena (Gemini → Groq → Cerebras → OpenRouter); las claves viven en el .env y se cambian desde Ajustes
+const ENV_VARS = { gemini: "GEMINI_API_KEY", groq: "GROQ_API_KEY", cerebras: "CEREBRAS_API_KEY", openrouter: "OPENROUTER_API_KEY" };
+const ENV_FILE = path.join(process.env.DEV_DATA || here, ".env");
+const keys = () => Object.fromEntries(CHAIN.map((n) => [n, process.env[ENV_VARS[n]] || ""]));
+const hasFree = () => useClaudeCli() || CHAIN.some((n) => keys()[n]);
+// Claude con tu suscripción (Pro/Max): el CLI oficial de Claude Code en modo no interactivo (claude -p), como hace lpm.
+// Sin herramientas ni MCP, en una carpeta temporal y sin ANTHROPIC_API_KEY, para que use tu login y no cobre por API
+const CLAUDE_BIN = [process.env.CLAUDE_CLI, path.join(os.homedir(), ".local/bin/claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude"].find((p) => p && existsSync(p));
+const useClaudeCli = () => CLAUDE_BIN && process.env.CLAUDE_SUBSCRIPTION !== "0";
+function claudeCli({ system, messages, schema }) {
+  if (messages.some((m) => Array.isArray(m.content))) return Promise.reject(Object.assign(new Error("Claude CLI no recibe audio."), { status: 415, code: "skip" }));
+  const prompt = messages.length === 1 ? messages[0].content
+    : `Conversation so far:\n${messages.slice(0, -1).map((m) => `${m.role === "user" ? "USER" : "YOU"}: ${m.content}`).join("\n")}\n\nReply to the last USER message as YOU (only your reply):\nUSER: ${messages.at(-1).content}`;
+  const args = ["-p", "--output-format", "json", "--model", process.env.CLAUDE_CLI_MODEL || "sonnet", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence"];
+  if (system) args.push("--system-prompt", system);
+  if (schema) { const { $schema, ...js } = z.toJSONSchema(schema); args.push("--json-schema", JSON.stringify(js)); }
+  const { ANTHROPIC_API_KEY, ...env } = process.env;
+  return new Promise((resolve, reject) => {
+    const p = spawn(CLAUDE_BIN, args, { cwd: os.tmpdir(), env, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "", errOut = "";
+    const timer = setTimeout(() => { p.kill(); reject(Object.assign(new Error("Claude (suscripción) no respondió a tiempo."), { status: 504 })); }, 150000);
+    p.stdout.on("data", (d) => (out += d)); p.stderr.on("data", (d) => (errOut += d));
+    p.on("error", (e) => { clearTimeout(timer); reject(Object.assign(e, { status: 502 })); });
+    p.on("close", () => {
+      clearTimeout(timer);
+      let d; try { d = JSON.parse(out); } catch { return reject(Object.assign(new Error(`Claude (suscripción): ${(errOut || out).trim().slice(0, 300) || "sin respuesta"}`), { status: 502 })); }
+      if (d.is_error) {
+        const msg = String(d.result || d.subtype || "error");
+        return reject(Object.assign(new Error(`Claude (suscripción): ${msg.slice(0, 300)}`), { status: /limit|usage|quota|overloaded/i.test(msg) ? 429 : /log ?in|auth|credential/i.test(msg) ? 401 : 502 }));
+      }
+      if (!schema) return resolve(String(d.result || "").trim());
+      try { resolve(schema.parse(d.structured_output ?? JSON.parse(d.result))); } catch (e) { reject(Object.assign(new Error(`Claude (suscripción) devolvió un JSON que no cuadra: ${e.message.slice(0, 200)}`), { status: 502 })); }
+    });
+    p.stdin.end(prompt);
+  });
+}
+const makeChain = () => createChain(keys(), { geminiModels: GEMINI_MODELS, first: useClaudeCli() ? [["claude", claudeCli]] : [] });
+let chain = makeChain();
+const client = process.env.ANTHROPIC_API_KEY ? new Anthropic() : null; // Claude solo si no hay ninguna clave gratis
 
 // Claude: JSON con structured outputs.
 async function claudeJson({ system, messages, schema, effort }) {
@@ -36,7 +73,7 @@ async function claudeJson({ system, messages, schema, effort }) {
   if (!msg.parsed_output) throw new Error("No se pudo leer la respuesta del modelo.");
   return msg.parsed_output;
 }
-const json = (args) => (GEMINI_KEY ? gemini(args) : claudeJson(args));
+const json = (args) => (hasFree() || !client ? chain(args) : claudeJson(args));
 
 
 function refusalCheck(msg) {
@@ -98,9 +135,11 @@ async function transcribe(body) {
   try { return { text: await localTranscript(body.audio) }; }
   catch (e) {
     console.warn("Whisper falló, uso Gemini:", e.message);
-    if (!GEMINI_KEY) throw Object.assign(new Error("No pude transcribir tu voz. Escribe tu respuesta."), { status: 500 });
   }
-  return { text: await geminiTranscribe(gemini, body.audio) };
+  const k = keys();
+  if (k.gemini) try { return { text: await geminiTranscribe(chain, body.audio) }; } catch (e) { console.warn("Gemini no transcribió:", e.message); }
+  if (k.groq) return { text: await groqTranscribe(k.groq, body.audio) };
+  throw Object.assign(new Error("No pude transcribir tu voz. Escribe tu respuesta."), { status: 500 });
 }
 
 
@@ -149,7 +188,26 @@ function wav24k(chunks, rate = 24000) {
   return buf;
 }
 
-const AI = makeAI({ json, chatReply: (args) => (GEMINI_KEY ? gemini(args) : claudeChat(args)) });
+const AI = makeAI({ json, chatReply: (args) => (hasFree() || !client ? chain(args) : claudeChat(args)) });
+
+// Ajustes → Proveedores de IA: dice qué claves hay (nunca las devuelve), las guarda en el .env y las prueba
+async function keysRoute(b) {
+  if (b.test === "claude") { const r = await claudeCli({ messages: [{ role: "user", content: "Reply with the single word: ok" }] }); if (!/ok/i.test(r)) throw new Error("Claude respondió algo raro."); return { ok: true }; }
+  if (b.test) { await testProvider(b.test, b.key || keys()[b.test] || ""); return { ok: true }; }
+  if (b.set) {
+    let env = existsSync(ENV_FILE) ? readFileSync(ENV_FILE, "utf8") : "";
+    for (const [n, v] of Object.entries(b.set)) {
+      const name = ENV_VARS[n], val = String(v || "").trim();
+      if (!name || /[\s"'=]/.test(val)) throw Object.assign(new Error("Esa clave no tiene un formato válido."), { status: 400 });
+      const line = `${name}=${val}`, re = new RegExp(`^${name}=.*$`, "m");
+      env = val ? (re.test(env) ? env.replace(re, line) : `${env.replace(/\n?$/, "\n")}${line}\n`) : env.replace(new RegExp(`^${name}=.*\n?`, "m"), "");
+      if (val) process.env[name] = val; else delete process.env[name];
+    }
+    await writeFile(ENV_FILE, env, { mode: 0o600 });
+    chain = makeChain();
+  }
+  return { claude: { found: Boolean(CLAUDE_BIN), on: Boolean(useClaudeCli()) }, providers: CHAIN.map((n) => ({ id: n, label: LABELS[n], set: Boolean(keys()[n]), url: PROVIDERS[n]?.keyUrl || "https://aistudio.google.com/apikey" })) };
+}
 
 // ---------- perfiles y progreso en SQLite (progress.db junto al .env del usuario) ----------
 // profiles: una persona por perfil, con PIN opcional. states: el progreso actual de cada perfil.
@@ -294,12 +352,15 @@ async function importQuiet(spec) {
 
 const routes = { "/api/profiles": profilesList, "/api/profiles/create": profileCreate, "/api/profiles/update": profileUpdate, "/api/login": login, "/api/logout": logout, "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore, "/api/cloud/now": cloudNow, "/api/cloud/pull": cloudPullNow,
   "/api/quiz": AI.quiz, "/api/theory/grade": AI.theoryGrade, "/api/exercise": AI.exercise, "/api/code/review": AI.codeReview, "/api/chat": AI.chat, "/api/interview/grade": AI.interviewGrade,
-  "/api/diagnose": AI.diagnose, "/api/job": AI.job, "/api/project/review": AI.projectReview, "/api/transcribe": transcribe, "/api/tts": tts };
+  "/api/diagnose": AI.diagnose, "/api/job": AI.job, "/api/project/review": AI.projectReview, "/api/transcribe": transcribe, "/api/tts": tts, "/api/keys": keysRoute, "/api/plan": AI.plan };
 const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".woff2": "font/woff2" };
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
-  if (url.pathname === "/api/config") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ provider: GEMINI_KEY ? "gemini" : "claude", transcribe: true, tts: true, voices: VOICES }));
+  if (url.pathname === "/api/config") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ provider: hasFree() ? "free" : client ? "claude" : "none", transcribe: true, tts: true, voices: VOICES }));
+  // solo la propia app: una web abierta en el navegador no puede cambiar claves ni progreso con un POST a localhost
+  const origin = req.headers.origin;
+  if (req.method === "POST" && origin && origin !== `http://localhost:${PORT}` && origin !== `http://127.0.0.1:${PORT}`) return res.writeHead(403).end();
   if (req.method === "POST" && routes[url.pathname]) {
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -309,9 +370,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(out));
     } catch (err) {
       const status = err instanceof Anthropic.APIError ? err.status || 502 : err.status || 500;
-      const message = !GEMINI_KEY && (err instanceof Anthropic.AuthenticationError || /credentials|api key|apiKey/i.test(err.message))
-        ? "Falta la clave: pon GEMINI_API_KEY (o ANTHROPIC_API_KEY) en el .env de Dev Coach y reinicia."
-        : err.message;
+      const message = !hasFree() && err instanceof Anthropic.AuthenticationError ? "Falta una clave de IA: ponla en Ajustes → Proveedores de IA." : err.message;
       console.error(url.pathname, status, err.message);
       res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ error: message, code: err.code }));
     }
@@ -330,7 +389,7 @@ const server = http.createServer(async (req, res) => {
 export const ready = new Promise((resolve, reject) => {
   server.once("error", reject);
   server.listen(PORT, "127.0.0.1", () => {
-    console.log(`Dev Coach → http://localhost:${PORT} (${GEMINI_KEY ? GEMINI_MODELS.join(" → ") : MODEL})`);
+    console.log(`Dev Coach → http://localhost:${PORT} (IA: ${[...(useClaudeCli() ? ["claude"] : []), ...CHAIN.filter((n) => keys()[n])].map((n) => LABELS[n]).join(" → ") || (client ? MODEL : "sin clave")})`);
     getKokoro().catch((e) => console.warn("Voz local no disponible:", e.message)); // precarga del modelo de voz
     getWhisper().catch((e) => console.warn("Dictado local no disponible:", e.message));
     resolve(PORT);
