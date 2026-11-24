@@ -6,6 +6,7 @@ import { Filesystem, Directory, Encoding } from "@capacitor/filesystem";
 import { Preferences } from "@capacitor/preferences";
 import { TextToSpeech } from "@capacitor-community/text-to-speech";
 import { SpeechRecognition } from "@capacitor-community/speech-recognition";
+import { createUsage } from "../core/usage.mjs";
 import { CHAIN, LABELS, PROVIDERS, createChain, geminiTranscribe, groqTranscribe, makeAI, testProvider, VOICES, ttsParts } from "../core/ai.mjs";
 
 const CloudFile = registerPlugin("CloudFile"); // android/…/CloudFilePlugin.java
@@ -23,9 +24,17 @@ if (Capacitor.isNativePlatform()) {
   // ---------- clave de Gemini ----------
   // claves de los proveedores gratis (Gemini → Groq → Cerebras → OpenRouter), guardadas solo en este teléfono
   const pref = (n) => (n === "gemini" ? "gemini" : `key.${n}`); // «gemini»: el nombre de siempre
-  let keys = {}, chain = createChain(keys);
+  // consumo de IA en este teléfono (últimas 1000 llamadas, en el almacenamiento de la app)
+  let curRoute = null;
+  const usage = createUsage({
+    load: (() => { try { return JSON.parse(localStorage.getItem("ai-usage") || "[]"); } catch { return []; } })(),
+    persist: (_, rows) => localStorage.setItem("ai-usage", JSON.stringify(rows.slice(-1000))),
+    context: () => ({ route: curRoute }),
+  });
+  const usageRoute = (b) => { if (b.clear) { usage.clear(); localStorage.removeItem("ai-usage"); } return usage.summary(Number(b.days) || 0); };
+  let keys = {}, chain = createChain(keys, { meter: usage.meter });
   const ready = Promise.all(CHAIN.map(async (n) => [n, (await Preferences.get({ key: pref(n) })).value || ""]))
-    .then((kv) => { keys = Object.fromEntries(kv); chain = createChain(keys); });
+    .then((kv) => { keys = Object.fromEntries(kv); chain = createChain(keys, { meter: usage.meter }); });
   const hasKey = () => CHAIN.some((n) => keys[n]);
   const needKey = () => hasKey() || fail(400, "Pon una clave de IA gratis en Ajustes → Proveedores de IA.");
   const AI = makeAI({ json: (a) => (needKey(), chain(a)), chatReply: (a) => (needKey(), chain(a)) });
@@ -38,7 +47,7 @@ if (Capacitor.isNativePlatform()) {
         keys[n] = val;
         await (val ? Preferences.set({ key: pref(n), value: val }) : Preferences.remove({ key: pref(n) }));
       }
-      chain = createChain(keys);
+      chain = createChain(keys, { meter: usage.meter });
     }
     return { providers: CHAIN.map((n) => ({ id: n, label: LABELS[n], set: !!keys[n], url: PROVIDERS[n]?.keyUrl || "https://aistudio.google.com/apikey" })) };
   }
@@ -215,7 +224,7 @@ if (Capacitor.isNativePlatform()) {
     "/api/login": login, "/api/logout": logout,
     "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore,
     "/api/cloud/now": async () => ({ cloud: await cloudWrite(me()) }), "/api/cloud/pull": async () => ({ changed: await cloudPull(me()) }),
-    "/api/transcribe": transcribe, "/api/keys": keysRoute, "/api/plan": AI.plan,
+    "/api/transcribe": transcribe, "/api/keys": keysRoute, "/api/usage": usageRoute, "/api/plan": AI.plan,
     "/api/tts": tts,
     "/api/quiz": AI.quiz, "/api/theory/grade": AI.theoryGrade, "/api/exercise": AI.exercise, "/api/code/review": AI.codeReview,
     "/api/chat": AI.chat, "/api/interview/grade": AI.interviewGrade, "/api/diagnose": AI.diagnose, "/api/job": AI.job, "/api/project/review": AI.projectReview,
@@ -224,6 +233,7 @@ if (Capacitor.isNativePlatform()) {
   async function handle(path, raw) {
     await ready;
     try {
+      curRoute = path;
       const out = await routes[path](raw ? JSON.parse(raw) : {});
       return out instanceof Blob ? new Response(out, { headers: { "content-type": "audio/wav" } }) : respond(200, out);
     }

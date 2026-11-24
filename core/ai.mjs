@@ -25,7 +25,8 @@ export function createGemini({ key, models = DEFAULT_MODELS }) {
   const cooldown = new Map();
   const rest = (model, status) => cooldown.set(model, Date.now() + (status === 429 ? 30 : 3) * 60000);
   // Gemini (REST generateContent). Devuelve texto, o el JSON ya parseado si hay schema.
-  async function gemini({ system, messages, schema }) {
+  // usage (opcional): aquí se dejan el modelo que contestó y los tokens, para el registro de consumo
+  async function gemini({ system, messages, schema, usage }) {
     const contents = messages.map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: Array.isArray(m.content) ? m.content : [{ text: m.content }] }));
     const generationConfig = {};
     if (schema) {
@@ -36,6 +37,7 @@ export function createGemini({ key, models = DEFAULT_MODELS }) {
     let data, lastErr, offline = 0, tried = 0;
     const live = models.filter((m) => !(cooldown.get(m) > Date.now()));
     for (const model of live.length ? live : models) {
+      if (usage) usage.model = model;
       try {
         const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
           method: "POST", body, signal: AbortSignal.timeout(45000),
@@ -59,6 +61,8 @@ export function createGemini({ key, models = DEFAULT_MODELS }) {
     if (!data && offline === tried) throw Object.assign(new Error("Sin conexión a internet: esta parte necesita la IA."), { status: 503, code: "offline" });
     if (!data && lastErr.status === 429) throw Object.assign(new Error("Se agotó por ahora la cuota gratuita de Gemini; se recupera sola."), { status: 429, code: "quota" });
     if (!data) throw lastErr;
+    const um = data.usageMetadata || {};
+    if (usage) Object.assign(usage, { input: um.promptTokenCount || 0, output: (um.candidatesTokenCount || 0) + (um.thoughtsTokenCount || 0) });
     const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
     if (!text) throw Object.assign(new Error(`Gemini no devolvió texto (${data.candidates?.[0]?.finishReason || data.promptFeedback?.blockReason || "sin motivo"}).`), { status: 422 });
     return schema ? schema.parse(JSON.parse(text)) : text;
@@ -100,19 +104,20 @@ export function createOpenAICompat(name, { key, models }) {
     })().catch((e) => { list = null; throw e; });
     return list;
   }
-  async function call(model, msgs, schema) {
+  async function call(model, msgs, schema, usage) {
     const r = await fetch(`${P.base}/chat/completions`, {
       method: "POST", headers, signal: AbortSignal.timeout(90000),
       body: JSON.stringify({ model, messages: msgs, temperature: 0.4, max_tokens: 8000, ...(schema && { response_format: { type: "json_object" } }) }),
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw err(`${P.label} (${model}): ${d.error?.message || r.status}`, r.status);
+    if (usage) { usage.input = (usage.input || 0) + (d.usage?.prompt_tokens || 0); usage.output = (usage.output || 0) + (d.usage?.completion_tokens || 0); }
     const text = String(d.choices?.[0]?.message?.content || "").trim();
     if (!text) throw err(`${P.label} (${model}) no devolvió texto.`, 502);
     return text;
   }
   // { system, messages, schema } como createGemini; el schema va en el prompt y la respuesta se valida con zod
-  return async function openai({ system, messages, schema }) {
+  return async function openai({ system, messages, schema, usage }) {
     if (messages.some((m) => Array.isArray(m.content))) throw err(`${P.label} no recibe audio.`, 415, "skip");
     let sys = system || "";
     if (schema) sys += `\n\n${schemaPrompt(schema)}`;
@@ -120,8 +125,9 @@ export function createOpenAICompat(name, { key, models }) {
     let lastErr;
     const all = await available(), live = all.filter((m) => !(cooldown.get(m) > Date.now()));
     for (const model of live.length ? live : all) {
+      if (usage) usage.model = model;
       try {
-        const text = await call(model, msgs, schema);
+        const text = await call(model, msgs, schema, usage);
         if (!schema) return text;
         try { return schema.parse(jsonIn(text)); }
         catch (e) { // un reintento con el error, para que el modelo lo corrija
@@ -159,8 +165,10 @@ export async function groqTranscribe(key, b64) {
 export const CHAIN = ["gemini", "groq", "cerebras", "openrouter"];
 export const LABELS = { claude: "Claude (tu suscripción)", geminicli: "Gemini (tu cuenta de Google)", gemini: "Gemini", groq: "Groq", cerebras: "Cerebras", openrouter: "OpenRouter" };
 // first: proveedores que van delante (en el Mac, Claude por su CLI con la suscripción)
-export function createChain(keys, { geminiModels, first = [] } = {}) {
-  const prov = [...first, ...CHAIN.filter((n) => keys[n]).map((n) => [n, n === "gemini" ? createGemini({ key: keys[n], models: geminiModels }) : createOpenAICompat(n, { key: keys[n] })])];
+// meter(nombre, fn): envoltorio del registro de consumo (core/usage.mjs); sin él no se registra nada
+export function createChain(keys, { geminiModels, first = [], meter = (_, fn) => fn } = {}) {
+  const prov = [...first, ...CHAIN.filter((n) => keys[n]).map((n) => [n, n === "gemini" ? createGemini({ key: keys[n], models: geminiModels }) : createOpenAICompat(n, { key: keys[n] })])]
+    .map(([n, fn]) => [n, meter(n, fn)]);
   return async function ai(args) {
     if (!prov.length) throw err("Pon al menos una clave de IA gratis en Ajustes → Proveedores de IA.", 400);
     const errors = [];

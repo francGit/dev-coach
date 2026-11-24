@@ -8,6 +8,9 @@ import { fileURLToPath } from "node:url";
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { appendFile } from "node:fs/promises";
+import { createUsage } from "./core/usage.mjs";
 import { accounts, anyAccount, accountRoute, accountStatus, setEnv } from "./core/accounts.mjs";
 import { DEFAULT_MODELS, CHAIN, LABELS, PROVIDERS, createChain, geminiTranscribe, groqTranscribe, makeAI, testProvider, VOICES, ttsParts } from "./core/ai.mjs";
 
@@ -25,7 +28,19 @@ const ENV_FILE = path.join(process.env.DEV_DATA || here, ".env");
 const keys = () => Object.fromEntries(CHAIN.map((n) => [n, process.env[ENV_VARS[n]] || ""]));
 const hasFree = () => anyAccount() || CHAIN.some((n) => keys()[n]);
 // la conexión elegida primero y la otra de respaldo; luego las claves gratis
-const makeChain = () => createChain(keys(), { geminiModels: GEMINI_MODELS, first: accounts() });
+// consumo de IA: una línea JSON por llamada en ai-usage.jsonl, con la función (ruta) que la pidió
+const USAGE_FILE = path.join(process.env.DEV_DATA || here, "ai-usage.jsonl");
+const reqCtx = new AsyncLocalStorage();
+const usage = createUsage({
+  load: existsSync(USAGE_FILE) ? readFileSync(USAGE_FILE, "utf8").split("\n").filter(Boolean).slice(-5000).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }) : [],
+  persist: (row) => appendFile(USAGE_FILE, JSON.stringify(row) + "\n").catch(() => {}),
+  context: () => ({ route: reqCtx.getStore() }),
+});
+const usageRoute = async (b) => {
+  if (b.clear) { usage.clear(); await writeFile(USAGE_FILE, ""); }
+  return usage.summary(Number(b.days) || 0);
+};
+const makeChain = () => createChain(keys(), { geminiModels: GEMINI_MODELS, first: accounts(), meter: usage.meter });
 let chain = makeChain();
 const client = process.env.ANTHROPIC_API_KEY ? new Anthropic() : null; // Claude solo si no hay ninguna clave gratis
 
@@ -319,7 +334,7 @@ async function importQuiet(spec) {
   finally { events.forEach((e, i) => process.listeners(e).forEach((l) => before[i].has(l) || process.off(e, l))); }
 }
 
-const routes = { "/api/profiles": profilesList, "/api/profiles/create": profileCreate, "/api/profiles/update": profileUpdate, "/api/login": login, "/api/logout": logout, "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore, "/api/cloud/now": cloudNow, "/api/cloud/pull": cloudPullNow,
+const routes = { "/api/usage": usageRoute, "/api/profiles": profilesList, "/api/profiles/create": profileCreate, "/api/profiles/update": profileUpdate, "/api/login": login, "/api/logout": logout, "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore, "/api/cloud/now": cloudNow, "/api/cloud/pull": cloudPullNow,
   "/api/quiz": AI.quiz, "/api/theory/grade": AI.theoryGrade, "/api/exercise": AI.exercise, "/api/code/review": AI.codeReview, "/api/chat": AI.chat, "/api/interview/grade": AI.interviewGrade,
   "/api/diagnose": AI.diagnose, "/api/job": AI.job, "/api/project/review": AI.projectReview, "/api/transcribe": transcribe, "/api/tts": tts, "/api/keys": keysRoute, "/api/plan": AI.plan };
 const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".woff2": "font/woff2" };
@@ -334,7 +349,7 @@ const server = http.createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     try {
-      const out = await routes[url.pathname](JSON.parse(raw || "{}"));
+      const out = await reqCtx.run(url.pathname, () => routes[url.pathname](JSON.parse(raw || "{}")));
       if (Buffer.isBuffer(out)) return res.writeHead(200, { "content-type": "audio/wav" }).end(out);
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(out));
     } catch (err) {
