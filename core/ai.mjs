@@ -205,6 +205,7 @@ const Question = z.object({
   area: AreaId,
   kind: z.enum(["mc", "short"]).describe("mc = multiple choice; short = the learner writes a 1-3 sentence answer"),
   question: z.string().describe("In English, as an interviewer or a technical test would ask it"),
+  question_es: z.string().describe("The same question translated to natural Spanish (code names and technical terms stay in English)"),
   code: z.string().describe("Optional code snippet the question refers to (e.g. 'what does this log?'), or empty string"),
   options: z.array(z.string()).describe("mc: exactly 4 options, one correct, distractors are common misconceptions. short: empty array"),
   answer_index: z.number().describe("mc: index of the correct option. short: -1"),
@@ -230,7 +231,8 @@ The learner's code and the tests share one scope: tests call the functions/compo
 const Exercise = z.object({
   title: z.string().describe("Short, in English"),
   area: AreaId,
-  prompt_es: z.string().describe("The task in Spanish: what to build, the exact function/component names and signature, inputs/outputs and edge cases. Short paragraphs; code names in backticks"),
+  prompt_en: z.string().describe("The task in English, written like a ticket at work: what to build, the exact function/component names and signature, inputs/outputs and edge cases. Short paragraphs; code names in backticks"),
+  prompt_es: z.string().describe("The same task in Spanish: what to build, the exact function/component names and signature, inputs/outputs and edge cases. Short paragraphs; code names in backticks"),
   starter: z.string().describe("Starter code: the function/component skeleton with the exact names the tests use, a TODO and no solution"),
   tests: z.string().describe("4-7 tests (test(...) calls) covering normal cases and edge cases, using only the sandbox API"),
   solution: z.string().describe("A clean, idiomatic reference solution (the complete starter code solved) that passes ALL the tests"),

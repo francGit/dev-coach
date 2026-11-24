@@ -17,6 +17,8 @@ function loadEnv() {
 }
 
 app.whenReady().then(async () => {
+  // icono en el Dock también al abrirla desde el código (la app empaquetada ya lo trae)
+  if (process.platform === "darwin" && !app.isPackaged) app.dock?.setIcon(path.join(path.dirname(fileURLToPath(import.meta.url)), "../build/icon.png"));
   // micrófono para el dictado; nada más
   session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === "media"));
   session.defaultSession.setPermissionCheckHandler((_wc, perm) => perm === "media");
@@ -45,7 +47,7 @@ app.whenReady().then(async () => {
   let win;
   const open = (hash = "") => {
     if (win && !win.isDestroyed()) { if (hash) win.loadURL(`http://localhost:${port}/#${hash}`); return win.show(); }
-    win = new BrowserWindow({ width: 1100, height: 820, title: "Dev Coach", backgroundColor: "#f7f7f4",
+    win = new BrowserWindow({ width: 1100, height: 820, title: "Dev Coach", backgroundColor: "#E4E3DE",
       webPreferences: { preload: path.join(path.dirname(fileURLToPath(import.meta.url)), "preload.cjs") } });
     win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: "deny" }; });
     win.loadURL(`http://localhost:${port}/#${hash}`);

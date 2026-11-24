@@ -35,7 +35,7 @@ function profileGate() {
     const render = (P, msg = "") => {
       const first = !P.profiles.length;
       box.innerHTML = `<div class="login-card">
-        <div class="brand"><div class="logo" aria-hidden="true">&lt;/&gt;</div><h1>Dev Coach<small>Junior React · 8 semanas</small></h1></div>
+        <div class="brand"><div class="logo" aria-hidden="true">&lt;/&gt;</div><h1>Dev <span class="ghost">Coach</span><small>Junior React · 8 semanas</small></h1></div>
         <h2 id="login-h">${first ? "Bienvenido" : "¿Quién va a practicar?"}</h2>
         ${first ? "" : `<div class="who-list">${P.profiles.map((p) => `<button type="button" class="who-btn" data-id="${p.id}" data-pin="${p.hasPin}" data-name="${h(p.name)}">
           <span class="avatar" aria-hidden="true">${h(p.name[0].toUpperCase())}</span><span>${h(p.name)}</span>${p.hasPin ? '<span class="muted">· con PIN</span>' : ""}</button>`).join("")}</div>
@@ -649,12 +649,13 @@ function summaryHTML() {
 function quizUI(box, questions, { title, submitText = "Corregir", onDone }) {
   const picked = {};
   box.innerHTML = `<section class="card"><h2>${esc(title)}</h2>
-    <p class="muted">${questions.length} preguntas. Las de respuesta corta, contéstalas en inglés como en una entrevista (1-3 frases); se valora la idea, no el inglés.</p>
+    <p class="muted">${questions.length} preguntas. Las de respuesta corta, contéstalas en inglés como en una entrevista (1-3 frases); se valora la idea, no el inglés. Cada pregunta trae debajo su traducción.</p>
     <ol class="clean" id="qs">${questions.map((q, i) => `<li style="margin:18px 0">
-      <p><strong lang="en">${esc(q.question)}</strong> <span class="muted">· ${esc(AREA[q.area]?.label || q.area)}</span></p>
+      <p class="q-en"><strong lang="en">${esc(q.question)}</strong> <span class="muted">· ${esc(AREA[q.area]?.label || q.area)}</span></p>
+      ${q.question_es ? `<p class="q-es">${esc(q.question_es)}</p>` : ""}
       ${q.code ? pre(q.code) : ""}
       ${q.kind === "mc" ? `<div role="group" aria-label="Opciones de la pregunta ${i + 1}">${q.options.map((o, j) => `<button class="secondary opt" data-q="${i}" data-o="${j}" aria-pressed="false" lang="en">${esc(o)}</button>`).join("")}</div>`
-        : `<label class="muted" for="sa${i}">Tu respuesta</label><textarea id="sa${i}" rows="3" lang="en"></textarea>`}
+        : `<label class="muted" for="sa${i}">Tu respuesta (en inglés)</label><textarea id="sa${i}" rows="3" lang="en" placeholder="Answer in English…"></textarea>`}
       <div class="q-fb" id="fb${i}"></div></li>`).join("")}</ol>
     <button class="primary" id="grade">${submitText}</button><div id="q-st"></div></section>`;
   box.querySelectorAll(".opt").forEach((b) => b.onclick = () => {
@@ -741,11 +742,11 @@ function theory(el) {
 }
 
 // ---------- ejercicio de código (Código y test inicial) ----------
-// x: { title, area, prompt_es, starter, tests, solution, hints_es }. onDone({ passed, total, score, code, gaveUp, review })
+// x: { title, area, prompt_en, prompt_es, starter, tests, solution, hints_es }. onDone({ passed, total, score, code, gaveUp, review })
 function exerciseUI(box, x, { draft, onDraft, review = true, onDone }) {
   let hints = 0, gaveUp = false, last = null;
   box.innerHTML = `<section class="card"><h2 lang="en">${esc(x.title)}</h2><p class="muted">${esc(AREA[x.area]?.label || "")}</p>
-    <div class="prose">${md(x.prompt_es)}</div>
+    ${x.prompt_en ? `<div class="prose" lang="en">${md(x.prompt_en)}</div><details class="es"><summary>En español</summary><div class="prose">${md(x.prompt_es)}</div></details>` : `<div class="prose">${md(x.prompt_es)}</div>`}
     <details><summary>Ver los tests</summary>${pre(x.tests)}</details>
     <div id="ed" style="margin:12px 0"></div>
     <div class="row"><button class="primary" id="run">Ejecutar tests</button><span class="muted">⌘/Ctrl + Enter</span>
@@ -784,13 +785,13 @@ function exerciseUI(box, x, { draft, onDraft, review = true, onDone }) {
     const t = last || { passed: 0, total: 0, code: ed.get() };
     const pct = t.total ? (100 * t.passed) / t.total : 0;
     const score = Math.round(Math.min(gaveUp ? 40 : 100, rv ? Math.min(rv.score, base()) : pct * base() / 100));
-    onDone({ ...t, score, gaveUp, review: rv, prompt: x.prompt_es });
+    onDone({ ...t, score, gaveUp, review: rv, prompt: x.prompt_en || x.prompt_es });
   }
   async function doReview() {
     const box2 = $("#rv", box), b = $("#cr", box); b.disabled = true;
     box2.innerHTML = spin("Revisando tu código…");
     try {
-      const r = await api("/api/code/review", { prompt: x.prompt_es, tests: x.tests, code: last.code });
+      const r = await api("/api/code/review", { prompt: x.prompt_en || x.prompt_es, tests: x.tests, code: last.code });
       addCard(`Lección de «${x.title}»`, r.lesson_es, "Code review");
       r.issues.filter((i) => ["blocker", "major"].includes(i.severity)).slice(0, 2).forEach((i) => addCard(i.code, i.suggestion, i.comment_es));
       box2.innerHTML = `<h3>Code review</h3>
