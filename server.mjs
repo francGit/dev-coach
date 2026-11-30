@@ -13,6 +13,7 @@ import { appendFile } from "node:fs/promises";
 import { createUsage } from "./core/usage.mjs";
 import { accounts, anyAccount, accountRoute, accountStatus, setEnv } from "./core/accounts.mjs";
 import { DEFAULT_MODELS, CHAIN, LABELS, PROVIDERS, createChain, geminiTranscribe, groqTranscribe, makeAI, testProvider, VOICES, ttsParts } from "./core/ai.mjs";
+import { radarJobs } from "./core/radar.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(here, "public");
@@ -336,7 +337,8 @@ async function importQuiet(spec) {
 
 const routes = { "/api/usage": usageRoute, "/api/profiles": profilesList, "/api/profiles/create": profileCreate, "/api/profiles/update": profileUpdate, "/api/login": login, "/api/logout": logout, "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore, "/api/cloud/now": cloudNow, "/api/cloud/pull": cloudPullNow,
   "/api/quiz": AI.quiz, "/api/theory/grade": AI.theoryGrade, "/api/exercise": AI.exercise, "/api/code/review": AI.codeReview, "/api/chat": AI.chat, "/api/interview/grade": AI.interviewGrade,
-  "/api/diagnose": AI.diagnose, "/api/job": AI.job, "/api/cv/parse": AI.cvParse, "/api/cv/skills": AI.cvSkills, "/api/cv/tailor": AI.cvTailor, "/api/project/review": AI.projectReview, "/api/transcribe": transcribe, "/api/tts": tts, "/api/keys": keysRoute, "/api/plan": AI.plan };
+  "/api/diagnose": AI.diagnose, "/api/job": AI.job, "/api/cv/parse": AI.cvParse, "/api/cv/skills": AI.cvSkills, "/api/cv/tailor": AI.cvTailor, "/api/cv/review": AI.cvReview, "/api/cv/coach": AI.cvCoach, "/api/cv/linkedin": AI.cvLinkedin, "/api/cv/market": AI.cvMarket,
+  "/api/radar/jobs": (b) => radarJobs(b, async (u, headers) => { const r = await fetch(u, { headers, signal: AbortSignal.timeout(20000) }); return { status: r.status, data: await r.json().catch(() => null) }; }), "/api/project/review": AI.projectReview, "/api/transcribe": transcribe, "/api/tts": tts, "/api/keys": keysRoute, "/api/plan": AI.plan };
 const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".woff2": "font/woff2" };
 
 const server = http.createServer(async (req, res) => {

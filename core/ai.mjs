@@ -240,6 +240,68 @@ const CvTailored = z.object({
 });
 const CV_RULES = (today) => `Today is ${today}. Write CVs the way strong tech CVs are written now: one column, plain text that ATS systems parse (no tables, icons or photos), one page for a junior (two at most with real experience), reverse-chronological, a headline matching the target role, a 2-4 line summary, bullets that start with a strong verb and state the result (with a number only when the source gives one), skills grouped and limited to what is backed by evidence, links to GitHub and portfolio, no personal data beyond name, email, phone, city and links (no age, photo, ID or marital status).
 NEVER invent employers, roles, dates, degrees, numbers, projects or skills. You may reorder, merge, shorten, translate and reword what the candidate gave, and highlight what is relevant.`;
+const CV_SECTIONS = ["headline", "summary", "links", "skills", "experience", "projects", "education", "languages", "certifications"];
+// formato de texto de cada sección (el mismo del formulario de la app): así una propuesta del consultor se aplica tal cual
+const CV_FORMAT = `Section text formats:
+- headline: one line.
+- summary: plain text.
+- links: one per line "Label | URL".
+- skills: one group per line "Group: item, item".
+- experience: blocks separated by a blank line; first line "Role | Company | City | Start | End", then one "- bullet" per line.
+- projects: blocks separated by a blank line; first line "Name | URL | stack, stack", then "- bullet" lines.
+- education: blocks separated by a blank line; first line "Degree | School | Start | End", optional detail line.
+- languages: one per line "Language | Level".
+- certifications: one per line.`;
+const CvReview = z.object({
+  score: z.number().describe("0-100, how ready this CV is to get interviews for junior/remote developer roles today"),
+  sections: z.array(z.object({ section: z.enum(CV_SECTIONS), status: z.enum(["good", "improve", "missing"]), why_es: z.string().describe("Spanish, one or two sentences, concrete") })),
+  priorities_es: z.array(z.string()).describe("Top 3-5 changes, most impactful first, Spanish, imperative"),
+  missing_es: z.array(z.string()).describe("Information the candidate must provide (achievements, numbers, links, dates), Spanish"),
+});
+const CoachTurn = z.object({
+  message_es: z.string().describe("What the consultant says, Spanish, short: at most one question at a time"),
+  patches: z.array(z.object({
+    section: z.enum(CV_SECTIONS), text: z.string().describe("The whole new text of that section, in its format, in the CV's language"),
+    why_es: z.string().describe("Why this is better, Spanish, one sentence"),
+  })).describe("Proposed section rewrites; empty while you still need information"),
+});
+const Linkedin = z.object({
+  lang: z.enum(["en", "es"]),
+  headline: z.string().describe("Max 220 characters"),
+  about: z.string().describe("Max 2600 characters, first-person, short paragraphs, ends with what you are looking for and how to contact"),
+  experience: z.array(z.object({ title: z.string(), company: z.string(), dates: z.string(), description: z.string().describe("Max 2000 characters, short intro line + bullets with •") })),
+  projects: z.array(z.object({ name: z.string(), url: z.string(), description: z.string() })),
+  top_skills: z.array(z.string()).describe("Exactly 5, the ones recruiters search for this role"),
+  skills: z.array(z.string()).describe("10-25 more, all backed by the CV or projects"),
+  open_to_work: z.object({ titles: z.array(z.string()), locations: z.array(z.string()), workplace: z.array(z.string()), types: z.array(z.string()) }),
+  custom_url: z.string().describe("Suggested linkedin.com/in/… slug"),
+  featured_es: z.array(z.string()).describe("2-4 ideas for the Featured section, Spanish"),
+  tips_es: z.array(z.string()).describe("3-5 quick wins for the profile (photo, banner, recommendations, activity), Spanish"),
+  review: z.object({
+    score: z.number().describe("0-100 for the CURRENT profile; 0 if none was given"),
+    issues_es: z.array(z.string()).describe("What is wrong or weak in the current profile, Spanish; empty if none was given"),
+    mismatches_es: z.array(z.string()).describe("Inconsistencies between the current profile and the CV (dates, titles, skills), Spanish; empty if none"),
+  }),
+});
+const Market = z.object({
+  requirements: z.array(z.object({
+    name: z.string().describe("A concrete requirement (skill, tool, task or soft skill), short, in Spanish unless it is a technology name"),
+    count: z.number().describe("In how many of the offers it appears"),
+    have: z.enum(["yes", "partial", "no"]).describe("Whether the candidate can prove it with the CV, projects or skills"),
+    evidence_es: z.string().describe("Where it is proved, or what is missing; Spanish, short"),
+  })).describe("10-25 requirements, most repeated first"),
+  functions_es: z.array(z.string()).describe("The 5-8 day-to-day functions these jobs repeat most, Spanish"),
+  keywords: z.array(z.string()).describe("Keywords to have in the master CV, as recruiters write them"),
+  advice_es: z.array(z.string()).describe("3-5 concrete changes so ONE master CV covers most of these offers, Spanish"),
+});
+const HR = (today) => `${CV_RULES(today)}
+You are an experienced tech recruiter and career consultant (HR) who helps Spanish-speaking developers get junior and remote roles in 2026. Warm but direct, practical, specific. You talk to the candidate in Spanish (tú). The CV itself stays in its own language unless asked otherwise.
+Recruiters discard CVs that read as AI-written. So:
+- Proof, not claims: action verb + what + result or number ("Automaticé los informes mensuales y ahorré 10 h al mes"). Never "proactive, results-oriented, passionate, dynamic, excellent communication skills".
+- Every line must be defensible in a 5-minute interview question. Never add a technology, number or responsibility the candidate has not confirmed; "conocimientos básicos de X" beats a fake "expert".
+- Plain, human voice: the summary sounds like the candidate talking, with a point of view, not a template. Not over-polished.
+- ATS-safe: one column, standard section titles, simple lists, no tables, icons, star bars or skill percentages.
+- Education: school and end year (no start year needed). With little experience, develop projects and training more. Languages: the level actually spoken.`;
 const cvJSON = (x) => JSON.stringify(x ?? null).slice(0, 14000);
 const COACH = "You are a senior front-end engineer who mentors Spanish-speaking developers to get hired as Junior React Developers at international companies (remote, English-speaking teams). Technical content and code are in English, as at work; explanations for the learner are in Spanish.";
 
@@ -409,6 +471,51 @@ ${b.avoid?.length ? `Do not repeat these: ${b.avoid.slice(-15).join(" | ")}.\n` 
       return json({ schema: Diagnosis, effort: "medium", system: COACH, messages: [{ role: "user", content:
         `Placement test for the 8-week Junior React Developer plan.\nTheory results by area:\n${areas}\n\nCoding exercise: ${b.code ? `${b.code.passed}/${b.code.total} tests passed${b.code.gaveUp ? " (gave up)" : ""}.\nTask: ${String(b.code.prompt || "").slice(0, 1200)}\nCode:\n${String(b.code.code || "").slice(0, 4000)}` : "not done"}\n\nSpoken interview answer in English to "${b.spoken?.question || ""}":\n${String(b.spoken?.text || "(no answer)").slice(0, 3000)}` }] });
     },
+    // diagnóstico del CV como lo haría un reclutador
+    async cvReview(b) {
+      return json({ schema: CvReview, effort: "low", system: HR(b.today), messages: [{ role: "user", content:
+        `Review this CV as a recruiter screening for junior/remote frontend developer roles. Be honest and concrete: rate every section (missing if absent), list the changes that would get more interviews first, and what information you need from the candidate.
+CV:\n${cvJSON(b.cv)}
+PROJECTS:\n${cvJSON(b.projects)}
+SKILLS WITH EVIDENCE:\n${cvJSON(b.skills)}
+${b.market ? `WHAT THEIR TARGET OFFERS REPEAT MOST (the master CV should cover it where true):\n${cvJSON(b.market)}` : ""}` }] });
+    },
+    // un turno de la conversación con el consultor: pregunta lo que falta y propone secciones reescritas
+    async cvCoach(b) {
+      const hist = (b.history || []).slice(-30).map((m) => `${m.role === "user" ? "CANDIDATE" : "CONSULTANT"}: ${String(m.content).slice(0, 1500)}`).join("\n");
+      return json({ schema: CoachTurn, effort: "medium", system: `${HR(b.today)}
+Work through the review priorities one at a time. Ask ONE focused question when you need facts (an achievement, a number, a link, what they built). When you have enough, propose the rewrite of that section in "patches" (the whole section, in its format) and ask if they want to apply it, then move to the next priority. Never put facts in a patch that the candidate did not give; if a number is unknown, write the bullet without it. Keep messages short (2-5 sentences).
+${CV_FORMAT}`, messages: [{ role: "user", content:
+        `CURRENT CV:\n${cvJSON(b.cv)}
+REVIEW:\n${cvJSON(b.review)}
+PROJECTS:\n${cvJSON(b.projects)}
+SKILLS WITH EVIDENCE:\n${cvJSON(b.skills)}
+${b.market ? `WHAT THEIR TARGET OFFERS REPEAT MOST (aim the master CV at it, only where true):\n${cvJSON(b.market)}\n` : ""}CONVERSATION SO FAR:\n${hist || "(none: greet briefly, say what you will work on first based on the review, and ask your first question)"}` }] });
+    },
+    // perfil de LinkedIn listo para pegar (y revisión del actual si se da)
+    async cvLinkedin(b) {
+      const out = await json({ schema: Linkedin, effort: "medium", system: HR(b.today), messages: [{ role: "user", content:
+        `Write the candidate's LinkedIn profile in ${b.lang === "es" ? "Spanish" : "English"} to be found by recruiters for ${b.target || "Junior Frontend / React Developer"} roles. Use the keywords recruiters search for, first person, no buzzwords, every claim backed by the CV, projects or skills.
+${b.current ? "Also review their CURRENT profile (score, issues, mismatches with the CV) and keep what is good in it." : "No current profile was given: review.score 0 and empty lists."}
+CV:\n${cvJSON(b.cv)}
+PROJECTS:\n${cvJSON(b.projects)}
+SKILLS WITH EVIDENCE:\n${cvJSON(b.skills)}
+${b.current ? `CURRENT LINKEDIN PROFILE:\n${String(b.current).slice(0, 12000)}` : ""}` }] });
+      out.headline = out.headline.slice(0, 220); out.about = out.about.slice(0, 2600);
+      out.experience.forEach((e) => (e.description = e.description.slice(0, 2000)));
+      out.top_skills = out.top_skills.slice(0, 5);
+      return out;
+    },
+    // lo que piden TODAS las ofertas a la vez: un CV maestro que cubra lo más repetido
+    async cvMarket(b) {
+      const offers = (b.offers || []).slice(0, 25).map((o, i) => `--- OFFER ${i + 1}: ${o.title}\n${String(o.text).slice(0, 4000)}`).join("\n");
+      return json({ schema: Market, effort: "medium", system: HR(b.today), messages: [{ role: "user", content:
+        `These are the ${(b.offers || []).length} job offers the candidate wants to apply to. Find what they repeat most (requirements and day-to-day functions), count in how many offers each appears, and check each against what the candidate can prove. Then say how ONE master CV should cover most of them.
+${offers}
+CV:\n${cvJSON(b.cv)}
+PROJECTS:\n${cvJSON(b.projects)}
+SKILLS WITH EVIDENCE:\n${cvJSON(b.skills)}` }] });
+    },
     // CV: texto del currículum (o de la hoja de proyectos) → estructura
     async cvParse(b) {
       const text = String(b.text || "").slice(0, 30000);
@@ -446,14 +553,22 @@ JOB AD:\n${String(b.offer || "").slice(0, 12000)}` }] });
     },
     // plan a medida de la oferta: semanas según lo que pide y lo que le falta al alumno. Se valida y se reintenta una vez
     async plan(b) {
-      const n = Math.max(4, Math.min(12, Math.round(Number(b.weeks) || 8)));
+      const n = Math.max(1, Math.min(12, Math.round(Number(b.weeks) || 8)));
       const W = b.job?.weights || {};
       const ready = (b.readiness || []).map((a) => `- ${a.id}: ${a.pct == null ? "no data" : `${a.pct}/100`}`).join("\n");
       const std = STANDARD.weeks.map((w, i) => `${i + 1}. ${w.theme} [${w.focus.join(", ")}] — ${w.milestone.title}`).join("\n");
-      const ask = `Design a ${n}-week study plan (exactly ${n} weeks) so this learner gets hired for this job. About 75 minutes a day: theory, a coding exercise, an English interview, flashcard review and the portfolio project.
-Rules:
+      // menos de 4 semanas no da para aprender todo: sprint para llegar a la entrevista con las bases que pide la oferta
+      const short = n < 4 ? `
+This is a SHORT SPRINT (${n} week${n > 1 ? "s" : ""}): there is no time to learn everything, so prepare the learner to pass the interview for this job.
+- Prioritise the software development fundamentals this job asks for most (weight 3) where the learner is weakest; skip or merely mention the rest.
+- Each week may focus several areas (3-5). Every must-have area appears in some week.
+- The last days of the last week are mock interviews in English: explaining their own projects, the most asked questions for this stack, and how to talk honestly about what they are still learning.
+- The portfolio project is SMALL and finishable in the time: one feature-complete mini app (or polishing an existing project) that shows the must-haves, deployed by the end.
+- Say in each week's topics what to study first if time runs out.` : `
 - More weeks and earlier for what the job weighs most and the learner knows least; areas already at 75+ only get a light review inside other weeks.
-- Every area with weight 3 must be the focus of at least one week. Order from fundamentals to advanced; the last week is mock interviews and polishing the portfolio.
+- Every area with weight 3 must be the focus of at least one week. Order from fundamentals to advanced; the last week is mock interviews and polishing the portfolio.`;
+      const ask = `Design a ${n}-week study plan (exactly ${n} weeks) so this learner gets hired for this job. About 75 minutes a day: theory, a coding exercise, an English interview, flashcard review and the portfolio project.
+Rules:${short}
 - If the ad asks for a skill not covered by the areas (e.g. TypeScript, Next.js, Vue), add it in extraAreas and use its id in focus.
 - One portfolio project for the whole plan, close to the company's domain if the ad suggests one, built milestone by milestone (week 1 sets it up, the last week deploys it).
 - focus only uses ids from the areas list or from your extraAreas.

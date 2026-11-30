@@ -72,6 +72,22 @@ const ME = PROFILES.profiles.find((p) => p.id === PROFILES.active);
 const LOCAL = `${KEY}.${ME.id}`; // copia rápida por perfil
 const stored = await post("/api/state/get", {}).catch(() => ({}));
 const S = Object.assign(DEFAULTS(), stored.state || {});
+// una sola lista de ofertas (S.offers) y varios planes (S.plans); S.job y S.plan siguen siendo la oferta y el plan activos.
+// Estados de antes: la oferta objetivo, las ofertas del CV y el plan a medida pasan a esas listas
+(function migrateJobs() {
+  const id = () => Math.random().toString(36).slice(2, 9);
+  S.offers ||= []; S.plans ||= [];
+  if (S.job && !S.job.id) {
+    S.job.id = id();
+    S.offers.unshift({ id: S.job.id, title: S.job.title, text: S.job.text || "", link: "", weights: S.job.weights, extras: S.job.extras || [], english: S.job.english || "", date: S.job.date });
+  }
+  if (S.cv?.offers) {
+    for (const o of S.cv.offers) if (!S.offers.some((x) => x.id === o.id)) S.offers.push({ id: o.id, title: o.title, text: o.text, link: "", date: S.cv.baseAt || "" });
+    S.cv.versions?.forEach((v) => { if (v.offerId === "job") v.offerId = S.job?.id; });
+    delete S.cv.offers;
+  }
+  if (S.plan && !S.plan.id) { S.plan.id = id(); S.plan.offerId = S.job?.id || null; S.plans.push({ ...S.plan }); S.planId = S.plan.id; }
+})();
 usePlan(S);
 if (S.plan) document.querySelectorAll(".brand small").forEach((e) => (e.textContent = `Plan a medida · ${S.plan.weeks.length} semanas`));
 let saveTimer;
@@ -452,9 +468,11 @@ async function makeExercise(body, onTry) {
   throw new Error("No conseguí un ejercicio válido (la solución de referencia no pasaba sus propios tests). Prueba otra vez.");
 }
 
-// ---------- CV: subir el currículum, ajustar los skills con tus proyectos y adaptarlo a una oferta ----------
-let cvTab = "base", cvOpen = null; // pestaña abierta y versión adaptada abierta
-const CV_TABS = [["base", "Mi CV"], ["skills", "Proyectos y skills"], ["tailor", "Adaptar a una oferta"]];
+// ---------- Empleo: ofertas (una sola lista), consultor de CV, LinkedIn, CV por oferta y varios planes ----------
+let cvTab = "offers", cvOpen = null, offerPlan = null; // pestaña abierta, versión adaptada abierta, oferta con el creador de plan abierto
+const CV_TABS = [["offers", "Ofertas"], ["base", "Mi CV"], ["skills", "Proyectos y skills"], ["linkedin", "LinkedIn"], ["versions", "CV por oferta"]];
+// abre Empleo en una pestaña concreta
+function cvGo(tab, open) { cvTab = tab; if (open !== undefined) cvOpen = open; go("cv"); }
 const cvTools = () => import("./cv-tools.js");
 const uid = () => Math.random().toString(36).slice(2, 9);
 const nowISO = () => new Date().toISOString().slice(0, 10);
@@ -529,29 +547,6 @@ function cvFormHTML(cv, p) {
 }
 const readCvForm = (box) => formToCv(Object.fromEntries([...box.querySelectorAll("[data-k]")].map((x) => [x.dataset.k, x.value])));
 
-function cv(el) {
-  S.cv ||= { base: null, projects: [], github: { user: "" }, skills: null, offers: [], versions: [] };
-  el.innerHTML = `<div class="tabs" role="tablist" aria-label="CV">${CV_TABS.map(([id, label]) =>
-    `<button role="tab" id="tab-cv-${id}" aria-controls="tp-cv-${id}" aria-selected="${cvTab === id}" tabindex="${cvTab === id ? 0 : -1}" data-tab="${id}">${label}</button>`).join("")}</div>
-    ${CV_TABS.map(([id]) => `<div role="tabpanel" id="tp-cv-${id}" aria-labelledby="tab-cv-${id}" tabindex="0" ${cvTab === id ? "" : "hidden"}></div>`).join("")}`;
-  const tabs = [...el.querySelectorAll("[role=tab]")];
-  const draw = { base: cvBase, skills: cvSkills, tailor: cvTailor };
-  const pick = (t, focus = true) => {
-    cvTab = t.dataset.tab;
-    tabs.forEach((x) => { const on = x === t; x.setAttribute("aria-selected", on); x.tabIndex = on ? 0 : -1; $(`#tp-cv-${x.dataset.tab}`, el).hidden = !on; });
-    draw[cvTab]($(`#tp-cv-${cvTab}`, el), el);
-    if (focus) t.focus();
-  };
-  tabs.forEach((t, i) => {
-    t.onclick = () => pick(t);
-    t.onkeydown = (e) => {
-      const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-      if (d) { e.preventDefault(); pick(tabs[(i + d + tabs.length) % tabs.length]); }
-      else if (e.key === "Home") { e.preventDefault(); pick(tabs[0]); } else if (e.key === "End") { e.preventDefault(); pick(tabs.at(-1)); }
-    };
-  });
-  pick(tabs.find((t) => t.dataset.tab === cvTab), false);
-}
 const cvBusy = (st, msg) => { st.className = "status muted"; st.innerHTML = `<span class="spinner" aria-hidden="true"></span>${esc(msg)}`; };
 const cvFail = (st, e) => { st.className = "status error"; st.textContent = e.message; };
 const cvOk = (st, msg) => { st.className = "status good"; st.textContent = msg; };
@@ -561,59 +556,6 @@ async function cvSourceText(fileInput, textarea) {
   const f = fileInput.files?.[0];
   if (f) { const { readFileText } = await cvTools(); return { text: await readFileText(f), name: f.name }; }
   return { text: textarea.value.trim(), name: "texto pegado" };
-}
-
-function cvBase(box) {
-  const C = S.cv;
-  box.innerHTML = `<section class="card"><h2>Tu currículum</h2>
-      <p class="muted">Sube tu CV (PDF, Word .docx o texto) o pega su texto. La IA lo ordena en secciones que puedes revisar y corregir; luego se adapta a cada oferta sin inventar nada.
-        Se envía a la IA que tengas en Ajustes, como la oferta. El archivo no se guarda: solo el texto.</p>
-      ${C.base ? `<p class="muted">Cargado de <strong>${esc(C.sourceName || "tu CV")}</strong> · ${esc(C.baseAt || "")}.</p>` : ""}
-      <label for="cv-file">Archivo</label><input type="file" id="cv-file" accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain">
-      <details style="margin-top:8px"><summary>O pegar el texto</summary><label for="cv-text" class="sr-only">Texto del CV</label><textarea id="cv-text" rows="6"></textarea></details>
-      <div class="row" style="margin-top:8px"><button class="primary" id="cv-load">${C.base ? "Volver a cargar" : "Cargar CV"}</button></div>
-      <p class="status" id="cv-st" role="status"></p>
-    </section>
-    ${C.base ? `<section class="card"><h2>Revisa tu CV</h2><p class="muted">Corrige lo que la IA haya leído mal. Esta es la base de todas las versiones.</p>
-      ${cvFormHTML(C.base, "cvb")}
-      <div class="row" style="margin-top:12px"><button class="primary" id="cvb-save">Guardar cambios</button></div><p class="status" id="cvb-st" role="status"></p></section>` : ""}
-    <section class="card"><h2>Hoja de proyectos</h2>
-      <p class="muted">Si tienes un documento con tus proyectos, súbelo: la IA saca cada proyecto (nombre, enlace, stack y qué hiciste) y los añade a «Proyectos y skills».</p>
-      ${(C.projects || []).some((p) => p.source === "sheet") ? `<p class="muted">Ahora: ${C.projects.filter((p) => p.source === "sheet").length} proyectos de <strong>${esc(C.sheetName || "tu hoja")}</strong>.</p>` : ""}
-      <label for="sh-file">Archivo</label><input type="file" id="sh-file" accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain">
-      <details style="margin-top:8px"><summary>O pegar el texto</summary><label for="sh-text" class="sr-only">Texto de la hoja de proyectos</label><textarea id="sh-text" rows="5"></textarea></details>
-      <div class="row" style="margin-top:8px"><button class="secondary" id="sh-load">Leer proyectos</button></div>
-      <p class="status" id="sh-st" role="status"></p></section>`;
-  $("#cv-load", box).onclick = async () => {
-    const st = $("#cv-st", box), b = $("#cv-load", box);
-    try {
-      cvBusy(st, "Leyendo el archivo…"); b.disabled = true;
-      const { text, name } = await cvSourceText($("#cv-file", box), $("#cv-text", box));
-      if (text.length < 200) throw new Error("No hay suficiente texto. Elige el archivo de tu CV o pega su texto.");
-      cvBusy(st, "La IA está ordenando tu CV (unos 20-40 s)…");
-      C.base = await api("/api/cv/parse", { text, today: nowISO() });
-      C.sourceName = name; C.baseAt = nowISO(); save();
-      cvBase(box); cvOk($("#cv-st", box), "CV cargado. Revísalo abajo y guarda si corriges algo.");
-      $("#cvb-form", box)?.scrollIntoView({ behavior: "smooth", block: "start" });
-    } catch (e) { cvFail(st, e); b.disabled = false; }
-  };
-  $("#cvb-save", box)?.addEventListener("click", () => {
-    C.base = readCvForm($("#cvb-form", box)); C.baseAt = nowISO(); save();
-    cvOk($("#cvb-st", box), "Guardado.");
-  });
-  $("#sh-load", box).onclick = async () => {
-    const st = $("#sh-st", box), b = $("#sh-load", box);
-    try {
-      cvBusy(st, "Leyendo el archivo…"); b.disabled = true;
-      const { text, name } = await cvSourceText($("#sh-file", box), $("#sh-text", box));
-      if (text.length < 40) throw new Error("No hay suficiente texto. Elige el archivo o pega su texto.");
-      cvBusy(st, "La IA está sacando los proyectos…");
-      const r = await api("/api/cv/parse", { text, kind: "projects", today: nowISO() });
-      C.projects = [...(C.projects || []).filter((p) => p.source !== "sheet"), ...r.projects.map((p) => ({ ...p, id: uid(), source: "sheet", on: true }))];
-      C.sheetName = name; save();
-      cvBase(box); cvOk($("#sh-st", box), `${r.projects.length} proyectos añadidos a «Proyectos y skills».`);
-    } catch (e) { cvFail(st, e); b.disabled = false; }
-  };
 }
 
 const SRC = { app: "Del curso", github: "GitHub", sheet: "Hoja de proyectos", manual: "Añadido a mano" };
@@ -637,7 +579,7 @@ async function githubRepos(user) {
 function cvSkills(box) {
   const C = S.cv, sk = C.skills;
   const list = cvProjects();
-  box.innerHTML = `<section class="card"><h2>Tus proyectos</h2>
+  box.innerHTML = `<div id="sheet-card"></div><section class="card"><h2>Tus proyectos</h2>
       <p class="muted">Marca los que cuentan para tu CV. Con ellos y tus resultados del curso se ajustan los skills.</p>
       <ul class="clean cv-projects">${list.map((p) => `<li class="cv-proj">
         <label class="row"><input type="checkbox" data-on="${esc(p.id)}" ${p.on ? "checked" : ""}> <strong>${esc(p.name)}</strong> <span class="pill-tag">${SRC[p.source]}</span></label>
@@ -664,6 +606,7 @@ function cvSkills(box) {
           <button class="link-btn small" data-skdel="${esc(s.name)}" aria-label="Quitar ${esc(s.name)}">Quitar</button></li>`).join("")}</ul>` : ""; }).join("")}
         ${sk.notes_es?.length ? `<h3>A tener en cuenta</h3><ul>${sk.notes_es.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}` : ""}
     </section>`;
+  sheetCard($("#sheet-card", box), () => cvSkills(box));
   box.querySelectorAll("[data-on]").forEach((c) => (c.onchange = () => {
     if (c.dataset.on === "app") C.appOn = c.checked; else C.projects.find((p) => p.id === c.dataset.on).on = c.checked;
     save();
@@ -701,27 +644,422 @@ function cvSkills(box) {
   };
 }
 
-function cvTailor(box, root) {
-  const C = S.cv;
-  const offers = [...(S.job?.text ? [{ id: "job", title: `${S.job.title} (oferta objetivo)`, text: S.job.text }] : []), ...C.offers];
-  const v = C.versions.find((x) => x.id === cvOpen);
-  box.innerHTML = `<section class="card"><h2>Adaptar a una oferta</h2>
+function cv(el) {
+  S.cv ||= { base: null, projects: [], github: { user: "" }, skills: null, versions: [] };
+  S.cv.versions ||= []; S.cv.projects ||= []; S.offers ||= [];
+  el.innerHTML = `<div class="tabs" role="tablist" aria-label="Empleo">${CV_TABS.map(([id, label]) =>
+    `<button role="tab" id="tab-cv-${id}" aria-controls="tp-cv-${id}" aria-selected="${cvTab === id}" tabindex="${cvTab === id ? 0 : -1}" data-tab="${id}">${label}</button>`).join("")}</div>
+    ${CV_TABS.map(([id]) => `<div role="tabpanel" id="tp-cv-${id}" aria-labelledby="tab-cv-${id}" tabindex="0" ${cvTab === id ? "" : "hidden"}></div>`).join("")}`;
+  const tabs = [...el.querySelectorAll("[role=tab]")];
+  const draw = { offers: cvOffers, base: cvBase, skills: cvSkills, linkedin: cvLinkedin, versions: cvVersions };
+  const pick = (t, focus = true) => {
+    cvTab = t.dataset.tab;
+    tabs.forEach((x) => { const on = x === t; x.setAttribute("aria-selected", on); x.tabIndex = on ? 0 : -1; $(`#tp-cv-${x.dataset.tab}`, el).hidden = !on; });
+    draw[cvTab]($(`#tp-cv-${cvTab}`, el));
+    if (focus) t.focus();
+  };
+  tabs.forEach((t, i) => {
+    t.onclick = () => pick(t);
+    t.onkeydown = (e) => {
+      const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (d) { e.preventDefault(); pick(tabs[(i + d + tabs.length) % tabs.length]); }
+      else if (e.key === "Home") { e.preventDefault(); pick(tabs[0]); } else if (e.key === "End") { e.preventDefault(); pick(tabs.at(-1)); }
+    };
+  });
+  pick(tabs.find((t) => t.dataset.tab === cvTab) || tabs[0], false);
+}
+
+// ---------- ofertas y planes ----------
+const RADAR_KEY = "devcoach.radar"; // dirección y token de Workana Radar: solo en este dispositivo, nunca en el progreso
+function radarConf() {
+  try { return { url: "https://workana-radar-d6512b.netlify.app", token: "", ...JSON.parse(localStorage.getItem(RADAR_KEY) || "{}") }; }
+  catch { return { url: "https://workana-radar-d6512b.netlify.app", token: "" }; }
+}
+const offerToJob = (o) => ({ id: o.id, title: o.title, weights: o.weights, extras: o.extras || [], english: o.english || "", text: o.text, date: o.date });
+// preparación para una oferta: media de tu preparación por área, ponderada con lo que pesa cada área en la oferta
+function offerFit(o) {
+  if (!o.weights) return null;
+  let sum = 0, w = 0, known = 0;
+  for (const a of STANDARD.areas) {
+    const k = o.weights[a.id] || 0; if (!k) continue;
+    const r = readiness(S, a.id); w += k; if (r) { sum += r.pct * k; known++; }
+  }
+  return w ? { pct: Math.round(sum / w), known } : null;
+}
+const planOf = (offerId) => (S.plans || []).find((p) => p.offerId === offerId);
+const activePlanId = () => (S.plan ? S.planId || S.plan.id : "std");
+// cambiar de plan: la posición (día de inicio, semana y hitos del proyecto) es de cada plan; resultados, tarjetas y CV son de todos.
+// replaceState guarda antes una copia y recarga para recalcular áreas y semanas
+function switchPlan(id) {
+  const next = JSON.parse(JSON.stringify(S));
+  next.plans ||= [];
+  const pos = { start: S.start, weekOffset: S.weekOffset, done: S.project?.done || {}, reviews: S.project?.reviews || {} };
+  const cur = activePlanId();
+  if (cur === "std") next.stdPos = pos; else { const p = next.plans.find((x) => x.id === cur); if (p) p.pos = pos; }
+  const target = id === "std" ? null : next.plans.find((x) => x.id === id);
+  const t = (target ? target.pos : next.stdPos) || { start: today(), weekOffset: target ? 0 : (S.placement?.start_week || 1) - 1, done: {}, reviews: {} };
+  Object.assign(next, { start: t.start, weekOffset: t.weekOffset, project: { repo: S.project?.repo || "", done: t.done || {}, reviews: t.reviews || {} } });
+  if (target) {
+    const { pos: _, ...plan } = target;
+    next.plan = plan; next.planId = target.id;
+    const o = (next.offers || []).find((x) => x.id === target.offerId);
+    if (o?.weights) next.job = offerToJob(o);
+  } else { delete next.plan; next.planId = "std"; }
+  replaceState(next);
+}
+function planOptions() {
+  return [["std", "Plan estándar de 8 semanas"], ...(S.plans || []).map((p) => [p.id, `${p.title} · ${p.weeks.length} semanas`])]
+    .map(([id, label]) => `<option value="${esc(id)}" ${id === activePlanId() ? "selected" : ""}>${esc(label)}</option>`).join("");
+}
+
+function cvOffers(box) {
+  const act = S.job?.id;
+  const M = S.market, R = radarConf();
+  box.innerHTML = `<section class="card" id="mk"><h2>Lo que piden tus ofertas</h2>
+      <p class="muted">La IA lee todas tus ofertas a la vez y saca lo que más se repite. Con eso haces <strong>un CV maestro</strong> que cubre la mayoría; el CV por oferta queda para cuando una lo merezca.</p>
+      ${M ? `<p class="small muted">${M.n} ofertas · ${esc(M.at)}${M.n !== S.offers.length ? " · tienes ofertas nuevas: repite el análisis" : ""}</p>
+        <h3>Funciones que más se repiten</h3><ul>${M.functions_es.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+        <h3>Requisitos</h3><ul class="clean diag">${M.requirements.map((r) => `<li><span class="st st-${{ yes: "good", partial: "improve", no: "missing" }[r.have]}">${{ yes: "Lo tienes", partial: "A medias", no: "Te falta" }[r.have]}</span>
+          <strong>${esc(r.name)}</strong> <span class="muted small">en ${r.count} de ${M.n}</span><br><span class="small">${esc(r.evidence_es)}</span></li>`).join("")}</ul>
+        <p class="small"><strong>Palabras clave para tu CV:</strong> ${M.keywords.map(esc).join(" · ")}</p>
+        <h3>Cómo cubrirlas con un solo CV</h3><ol>${M.advice_es.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>
+        <p class="small muted">El diagnóstico y el consultor de «Mi CV» ya usan este análisis.</p>` : ""}
+      <div class="row"><button class="${M ? "secondary" : "primary"}" id="mk-go" ${S.offers.length >= 2 && S.cv.base ? "" : "disabled"}>${M ? "Repetir el análisis" : "Analizar mis ofertas"}</button>
+        ${S.offers.length < 2 ? `<span class="muted small">Necesitas al menos 2 ofertas.</span>` : !S.cv.base ? `<span class="muted small">Primero carga tu CV en «Mi CV».</span>` : ""}</div>
+      <p class="status" id="mk-st" role="status"></p></section>
+    <section class="card"><details id="rd" ${R.token ? "" : "open"}><summary><strong>Traer ofertas de Workana Radar</strong></summary>
+      <p class="muted small">Importa los empleos que guardaste en tu Workana Radar (sin los rechazados ni descartados). El token es el mismo con el que entras allí y solo se guarda en este dispositivo.</p>
+      <div class="cv-grid"><div><label for="rd-url">Dirección</label><input type="url" id="rd-url" value="${esc(R.url)}"></div>
+        <div><label for="rd-token">Token</label><input type="password" id="rd-token" value="${esc(R.token)}" autocomplete="off"></div></div>
+      <div class="row" style="margin-top:8px"><button class="secondary" id="rd-go">Traer ofertas</button></div>
+      <p class="status" id="rd-st" role="status"></p></details></section>
+    <section class="card"><h2>Tus ofertas</h2>
+      <p class="muted">Las ofertas a las que quieres aplicar. Para cada una puedes crear su plan de estudio y su CV adaptado. La <strong>activa</strong> es la que mide tu mapa de preparación y el veredicto «listo para postular».</p>
+      ${S.offers.length ? "" : `<p>Aún no tienes ofertas. Añade la primera abajo.</p>`}
+      ${S.job && !act ? `<p class="muted">Oferta activa: ${esc(S.job.title)}.</p>` : ""}
+      <ul class="clean offers">${S.offers.map((o) => {
+        const fit = offerFit(o), p = planOf(o.id), vs = S.cv.versions.filter((v) => v.offerId === o.id).length, on = o.id === act;
+        return `<li class="offer ${on ? "on" : ""}">
+          <h3>${esc(o.title)} ${on ? `<span class="pill-tag on">Activa</span>` : ""}</h3>
+          <p class="muted small">${o.radar ? "Workana Radar · " : ""}${esc(o.date || "")}${o.link ? ` · <a href="${esc(o.link)}" target="_blank" rel="noopener">ver oferta</a>` : ""}</p>
+          ${fit ? (fit.known ? `<p><strong>${fit.pct}%</strong> <span class="muted">de preparación para esta oferta</span></p>` : `<p class="muted">Preparación: aún sin resultados (haz el test de nivel o practica).</p>`)
+            : `<p class="muted">Sin analizar: <button class="link-btn" data-an="${o.id}">analizar ahora</button></p>`}
+          ${o.extras?.length ? `<p class="small"><strong>Fuera del plan:</strong> ${o.extras.map(esc).join(" · ")}</p>` : ""}
+          <p class="small">Plan: ${p ? `<strong>${esc(p.title)}</strong>${activePlanId() === p.id ? " (activo)" : ""}` : "sin plan propio"} · CV adaptado: ${vs ? `${vs} ${vs === 1 ? "versión" : "versiones"}` : "ninguno"}</p>
+          <div class="row">
+            ${on ? "" : `<button class="secondary" data-act="${o.id}" ${o.weights ? "" : "disabled"}>Hacer activa</button>`}
+            ${p ? (activePlanId() === p.id ? "" : `<button class="secondary" data-useplan="${p.id}">Usar su plan</button>`) : `<button class="secondary" data-mkplan="${o.id}" ${o.weights ? "" : "disabled"}>Crear plan de estudio</button>`}
+            <button class="secondary" data-tailor="${o.id}" ${S.cv.base ? "" : "disabled"}>Adaptar CV</button>
+            ${vs ? `<button class="secondary" data-vers="${o.id}">Ver CV adaptado</button>` : ""}
+            <button class="link-btn" data-odel="${o.id}" aria-label="Borrar la oferta ${esc(o.title)}">Borrar</button>
+          </div>
+          <p class="status" id="st-${o.id}" role="status"></p>
+          <div id="pc-${o.id}"></div></li>`;
+      }).join("")}</ul>
+      ${S.job ? `<p class="small"><button class="link-btn" id="of-ref">Medir contra la oferta de referencia (Junior React)</button></p>` : ""}
+    </section>
+    <section class="card"><h2>Añadir una oferta</h2>
+      <label for="of-link">Enlace (opcional)</label><input type="url" id="of-link" placeholder="https://">
+      <label for="of-text">Texto de la oferta</label><textarea id="of-text" rows="7"></textarea>
+      <div class="row" style="margin-top:8px"><button class="primary" id="of-add">Añadir y analizar</button></div>
+      <p class="status" id="of-st" role="status"></p></section>`;
+  const analyze = async (o) => {
+    const r = await api("/api/job", { text: o.text, areas: STANDARD.areas.map((a) => a.id) });
+    const w = Object.fromEntries(STANDARD.areas.map((a) => [a.id, 0]));
+    r.areas.filter((a) => w[a.id] !== undefined).forEach((a) => (w[a.id] = Math.max(1, Math.min(3, Math.round(a.weight)))));
+    Object.assign(o, { title: o.title || r.title, weights: w, extras: r.extras_es, english: r.english_es });
+    if (S.job?.id === o.id) S.job = offerToJob(o);
+  };
+  $("#of-add", box).onclick = async () => {
+    const st = $("#of-st", box), b = $("#of-add", box), text = $("#of-text", box).value.trim(), link = $("#of-link", box).value.trim();
+    if (text.length < 150) { cvFail(st, new Error("Pega el texto completo de la oferta.")); return $("#of-text", box).focus(); }
+    const o = { id: uid(), title: "", text: text.slice(0, 12000), link, date: today() };
+    try { cvBusy(st, "Analizando la oferta…"); b.disabled = true; await analyze(o); }
+    catch (e) { o.title = text.split("\n")[0].slice(0, 70); toast(`Guardada sin analizar: ${e.message}`); }
+    S.offers.unshift(o);
+    if (!S.job && o.weights) S.job = offerToJob(o); // la primera oferta pasa a ser la activa
+    save(); cvOffers(box); toast(`Oferta añadida: ${o.title}.`);
+  };
+  $("#mk-go", box).onclick = async () => {
+    const st = $("#mk-st", box), b = $("#mk-go", box);
+    try {
+      cvBusy(st, `La IA está leyendo tus ${S.offers.length} ofertas (unos 30-60 s)…`); b.disabled = true;
+      const r = await api("/api/cv/market", { offers: S.offers.map((o) => ({ title: o.title, text: o.text })), cv: S.cv.base, projects: usedProjects(), skills: S.cv.skills?.skills || [], today: nowISO() });
+      S.market = { ...r, n: S.offers.length, at: nowISO() }; save(); cvOffers(box); $("#mk", box).scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) { cvFail(st, e); b.disabled = false; }
+  };
+  $("#rd-go", box).onclick = async () => {
+    const st = $("#rd-st", box), b = $("#rd-go", box), conf = { url: $("#rd-url", box).value.trim(), token: $("#rd-token", box).value.trim() };
+    try {
+      cvBusy(st, "Leyendo tu Workana Radar…"); b.disabled = true;
+      const jobs = await api("/api/radar/jobs", conf);
+      try { localStorage.setItem(RADAR_KEY, JSON.stringify(conf)); } catch {}
+      const fresh = jobs.filter((j) => !S.offers.some((o) => o.radar === j.id) && !(S.radarSkip || []).includes(j.id));
+      for (let i = 0; i < fresh.length; i++) {
+        const j = fresh[i], o = { id: uid(), radar: j.id, title: j.title, text: j.text, link: j.link, date: today() };
+        cvBusy(st, `Analizando ${i + 1} de ${fresh.length}: ${j.title}…`);
+        try { await analyze(o); } catch {} // sin análisis se queda igual: «analizar ahora»
+        o.title = j.title; S.offers.push(o); save();
+      }
+      if (!S.job) { const f = S.offers.find((o) => o.weights); if (f) S.job = offerToJob(f); }
+      save(); cvOffers(box);
+      cvOk($("#rd-st", box), fresh.length ? `${fresh.length} ofertas nuevas de ${jobs.length} en tu radar.` : `Nada nuevo: tus ${jobs.length} ofertas del radar ya están aquí.`);
+    } catch (e) { cvFail(st, e); b.disabled = false; }
+  };
+  box.querySelectorAll("[data-an]").forEach((b) => (b.onclick = async () => {
+    const o = S.offers.find((x) => x.id === b.dataset.an), st = $(`#st-${o.id}`, box);
+    try { cvBusy(st, "Analizando la oferta…"); await analyze(o); save(); cvOffers(box); } catch (e) { cvFail(st, e); }
+  }));
+  box.querySelectorAll("[data-act]").forEach((b) => (b.onclick = () => {
+    S.job = offerToJob(S.offers.find((x) => x.id === b.dataset.act)); save(); sideStats(); cvOffers(box); toast(`Oferta activa: ${S.job.title}.`);
+  }));
+  $("#of-ref", box)?.addEventListener("click", () => { delete S.job; save(); sideStats(); cvOffers(box); toast("Se mide contra la oferta de referencia."); });
+  box.querySelectorAll("[data-useplan]").forEach((b) => (b.onclick = () => {
+    const p = S.plans.find((x) => x.id === b.dataset.useplan);
+    if (confirm(`¿Usar «${p.title}»? Sigues en la semana en la que lo dejaste; tus resultados se conservan.`)) switchPlan(p.id);
+  }));
+  box.querySelectorAll("[data-mkplan]").forEach((b) => (b.onclick = () => {
+    const o = S.offers.find((x) => x.id === b.dataset.mkplan), pc = $(`#pc-${o.id}`, box);
+    if (offerPlan === o.id) { offerPlan = null; pc.innerHTML = ""; return; }
+    offerPlan = o.id; planCard(pc, o); pc.scrollIntoView({ behavior: "smooth", block: "start" });
+  }));
+  box.querySelectorAll("[data-tailor]").forEach((b) => (b.onclick = async () => {
+    const o = S.offers.find((x) => x.id === b.dataset.tailor), st = $(`#st-${o.id}`, box);
+    try { cvBusy(st, "La IA está adaptando tu CV a esta oferta (unos 30-60 s)…"); b.disabled = true; await tailorTo(o); cvGo("versions"); }
+    catch (e) { cvFail(st, e); b.disabled = false; }
+  }));
+  box.querySelectorAll("[data-vers]").forEach((b) => (b.onclick = () => cvGo("versions", S.cv.versions.find((v) => v.offerId === b.dataset.vers)?.id)));
+  box.querySelectorAll("[data-odel]").forEach((b) => (b.onclick = () => {
+    const o = S.offers.find((x) => x.id === b.dataset.odel);
+    if (planOf(o.id) && activePlanId() === planOf(o.id).id) return toast("Es la oferta de tu plan activo: cambia antes de plan en la pantalla Plan.");
+    if (!confirm(`¿Borrar «${o.title}»? Se borran también su plan y sus CV adaptados.`)) return;
+    if (o.radar) (S.radarSkip ||= []).push(o.radar); // borrada: no se vuelve a traer del radar
+    S.offers = S.offers.filter((x) => x !== o); S.plans = (S.plans || []).filter((p) => p.offerId !== o.id);
+    S.cv.versions = S.cv.versions.filter((v) => v.offerId !== o.id);
+    if (S.job?.id === o.id) delete S.job;
+    save(); sideStats(); cvOffers(box);
+  }));
+}
+const marketBrief = () => S.market && { requirements: S.market.requirements, functions_es: S.market.functions_es, keywords: S.market.keywords, advice_es: S.market.advice_es };
+async function tailorTo(o) {
+  const r = await api("/api/cv/tailor", { cv: S.cv.base, skills: S.cv.skills?.skills || [], projects: usedProjects(), offer: o.text, today: nowISO() });
+  const ver = { id: uid(), offerId: o.id, title: o.title, at: nowISO(), ...r };
+  S.cv.versions = [ver, ...S.cv.versions].slice(0, 30); cvOpen = ver.id; save();
+  return ver;
+}
+
+// ---------- Mi CV: subir, diagnóstico y consultor ----------
+const SECTION_ES = { headline: "Titular", summary: "Resumen", links: "Enlaces", skills: "Skills", experience: "Experiencia", projects: "Proyectos", education: "Formación", languages: "Idiomas", certifications: "Certificaciones" };
+const STATUS_ES = { good: "Bien", improve: "Mejorable", missing: "Falta" };
+function cvBase(box) {
+  const C = S.cv, R = C.review;
+  box.innerHTML = `<section class="card"><h2>Tu currículum</h2>
+      <p class="muted">Sube tu CV (PDF, Word .docx o texto) o pega su texto. Después, el consultor lo revisa como un reclutador y lo mejoráis juntos para LinkedIn y para tus ofertas.
+        Se envía a la IA que tengas en Ajustes. El archivo no se guarda: solo el texto.</p>
+      ${C.base ? `<p class="muted">Cargado de <strong>${esc(C.sourceName || "tu CV")}</strong> · ${esc(C.baseAt || "")}.</p>` : ""}
+      <label for="cv-file">Archivo</label><input type="file" id="cv-file" accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain">
+      <details style="margin-top:8px"><summary>O pegar el texto</summary><label for="cv-text" class="sr-only">Texto del CV</label><textarea id="cv-text" rows="6"></textarea></details>
+      <div class="row" style="margin-top:8px"><button class="${C.base ? "secondary" : "primary"}" id="cv-load">${C.base ? "Cargar otro CV" : "Cargar CV"}</button></div>
+      <p class="status" id="cv-st" role="status"></p>
+    </section>
+    ${C.base ? `<section class="card" id="diag"><h2>Diagnóstico</h2>
+      <p class="muted">Cómo vería tu CV un reclutador de puestos junior y remotos hoy.</p>
+      ${R ? `<div class="sum-grid"><div class="sum-tile"><b>${R.score}</b><span>de 100 · ${esc(R.at)}</span></div></div>
+        <ul class="clean diag">${R.sections.map((x) => `<li><span class="st st-${x.status}">${STATUS_ES[x.status]}</span> <strong>${SECTION_ES[x.section] || x.section}</strong><br><span class="small">${esc(x.why_es)}</span></li>`).join("")}</ul>
+        <h3>Prioridades</h3><ol>${R.priorities_es.map((p) => `<li>${esc(p)}</li>`).join("")}</ol>
+        ${R.missing_es?.length ? `<h3>Lo que necesito que me cuentes</h3><ul>${R.missing_es.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : ""}` : ""}
+      <div class="row"><button class="${R ? "secondary" : "primary"}" id="dg-go">${R ? "Repetir diagnóstico" : "Hacer diagnóstico"}</button></div>
+      <p class="status" id="dg-st" role="status"></p></section>
+    <section class="card" id="coach"><h2>Tu consultor de CV</h2>
+      <p class="muted">Te pregunta lo que falta (logros, cifras, enlaces) y te propone cada sección reescrita. Tú decides si la aplicas. No inventa nada: si no sabe un dato, te lo pregunta.</p>
+      <div class="chat" role="log" aria-label="Conversación con el consultor">${(C.chat || []).map(chatMsg).join("")}</div>
+      ${(C.chat || []).length ? `<form id="co-form"><label for="co-in">Tu respuesta</label><textarea id="co-in" rows="3"></textarea>
+        <div class="row" style="margin-top:8px"><button class="primary" id="co-send">Enviar</button><button type="button" class="secondary" id="co-reset">Empezar de nuevo</button></div></form>`
+        : `<div class="row"><button class="primary" id="co-start">Empezar con el consultor</button></div>`}
+      <p class="status" id="co-st" role="status"></p></section>
+    <section class="card"><details id="cv-edit"><summary><strong>Editar el CV a mano</strong></summary>
+      <p class="muted">Lo que apliques del consultor también aparece aquí.</p>
+      ${cvFormHTML(C.base, "cvb")}
+      <div class="row" style="margin-top:12px"><button class="primary" id="cvb-save">Guardar cambios</button><button class="secondary" id="cvb-pdf">Descargar PDF</button><button class="secondary" id="cvb-docx">Descargar Word</button></div>
+      <p class="status" id="cvb-st" role="status"></p></details></section>` : ""}`;
+  $("#cv-load", box).onclick = async () => {
+    const st = $("#cv-st", box), b = $("#cv-load", box);
+    if (C.base && !confirm("¿Cargar otro CV? Sustituye el actual (las versiones por oferta se conservan).")) return;
+    try {
+      cvBusy(st, "Leyendo el archivo…"); b.disabled = true;
+      const { text, name } = await cvSourceText($("#cv-file", box), $("#cv-text", box));
+      if (text.length < 200) throw new Error("No hay suficiente texto. Elige el archivo de tu CV o pega su texto.");
+      cvBusy(st, "La IA está ordenando tu CV (unos 20-40 s)…");
+      C.base = await api("/api/cv/parse", { text, today: nowISO() });
+      Object.assign(C, { sourceName: name, baseAt: nowISO(), review: null, chat: [] }); save();
+      cvBase(box); cvOk($("#cv-st", box), "CV cargado. Ahora pide el diagnóstico.");
+      $("#diag", box)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) { cvFail(st, e); b.disabled = false; }
+  };
+  if (!C.base) return;
+  $("#dg-go", box).onclick = async () => {
+    const st = $("#dg-st", box);
+    try {
+      cvBusy(st, "El consultor está revisando tu CV (unos 20-40 s)…"); $("#dg-go", box).disabled = true;
+      C.review = { ...(await api("/api/cv/review", { cv: C.base, projects: usedProjects(), skills: C.skills?.skills || [], market: marketBrief(), today: nowISO() })), at: nowISO() };
+      save(); cvBase(box); $("#diag", box).scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) { cvFail(st, e); $("#dg-go", box).disabled = false; }
+  };
+  const turn = async (userText) => {
+    const st = $("#co-st", box);
+    C.chat ||= [];
+    if (userText) C.chat.push({ role: "user", content: userText });
+    try {
+      cvBusy(st, "El consultor está pensando…");
+      box.querySelectorAll("#co-send, #co-start").forEach((b) => (b.disabled = true));
+      const r = await api("/api/cv/coach", { cv: C.base, review: C.review, projects: usedProjects(), skills: C.skills?.skills || [], market: marketBrief(), today: nowISO(),
+        history: C.chat.map((m) => ({ role: m.role, content: m.content + (m.patches?.length ? `\n[proposed: ${m.patches.map((p) => `${p.section} (${p.state || "pending"})`).join(", ")}]` : "") })) });
+      C.chat.push({ role: "assistant", content: r.message_es, patches: r.patches.map((p) => ({ ...p, state: "pending" })) });
+      save(); cvBase(box);
+      const last = [...box.querySelectorAll(".chat .msg")].at(-1);
+      last?.scrollIntoView({ behavior: "smooth", block: "center" }); $("#co-in", box)?.focus({ preventScroll: true });
+    } catch (e) {
+      if (userText) { C.chat.pop(); $("#co-in", box) && ($("#co-in", box).value = userText); }
+      cvFail(st, e); box.querySelectorAll("#co-send, #co-start").forEach((b) => (b.disabled = false));
+    }
+  };
+  $("#co-start", box)?.addEventListener("click", () => turn());
+  $("#co-form", box)?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const t = $("#co-in", box).value.trim();
+    if (!t) return $("#co-in", box).focus();
+    turn(t);
+  });
+  $("#co-in", box)?.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) $("#co-form", box).requestSubmit(); });
+  $("#co-reset", box)?.addEventListener("click", () => { if (confirm("¿Empezar la conversación de nuevo? Los cambios ya aplicados a tu CV se quedan.")) { C.chat = []; save(); cvBase(box); } });
+  box.querySelectorAll("[data-patch]").forEach((b) => (b.onclick = () => {
+    const [mi, pi] = b.dataset.patch.split(":").map(Number), p = C.chat[mi].patches[pi];
+    if (b.dataset.do === "apply") {
+      const f = cvToForm(C.base); p.before = f[p.section]; f[p.section] = p.text; C.base = formToCv(f); C.baseAt = nowISO(); p.state = "applied";
+      toast(`Aplicado a tu CV: ${SECTION_ES[p.section]}.`);
+    } else if (b.dataset.do === "undo") {
+      const f = cvToForm(C.base); f[p.section] = p.before; C.base = formToCv(f); p.state = "pending";
+    } else p.state = "discarded";
+    save(); cvBase(box);
+    $(`[data-patch="${b.dataset.patch}"]`, box)?.focus();
+  }));
+  $("#cvb-save", box).onclick = () => { C.base = readCvForm($("#cvb-form", box)); C.baseAt = nowISO(); save(); cvOk($("#cvb-st", box), "Guardado."); };
+  const lang = () => (/[áéíóúñ]|\b(experiencia|formación|desarrollador)/i.test(JSON.stringify(C.base)) ? "es" : "en");
+  $("#cvb-pdf", box).onclick = () => downloadCv(readCvForm($("#cvb-form", box)), lang(), "pdf", `CV ${C.base.name}`, $("#cvb-st", box));
+  $("#cvb-docx", box).onclick = () => downloadCv(readCvForm($("#cvb-form", box)), lang(), "docx", `CV ${C.base.name}`, $("#cvb-st", box));
+}
+function chatMsg(m, mi) {
+  if (m.role === "user") return `<div class="msg me"><span class="sr-only">Tú: </span>${esc(m.content)}</div>`;
+  return `<div class="msg bot"><span class="sr-only">Consultor: </span>${esc(m.content)}
+    ${(m.patches || []).map((p, pi) => `<div class="patch ${p.state}">
+      <p class="small"><strong>Propuesta · ${SECTION_ES[p.section] || p.section}</strong> — ${esc(p.why_es)}</p>
+      <pre class="patch-text">${esc(p.text)}</pre>
+      ${p.state === "pending" ? `<div class="row"><button class="primary small-btn" data-patch="${mi}:${pi}" data-do="apply">Aplicar a mi CV</button><button class="secondary small-btn" data-patch="${mi}:${pi}" data-do="skip">Descartar</button></div>`
+        : p.state === "applied" ? `<p class="small good">Aplicada. <button class="link-btn" data-patch="${mi}:${pi}" data-do="undo">Deshacer</button></p>${p.before ? `<details><summary class="small">Antes</summary><pre class="patch-text">${esc(p.before)}</pre></details>` : ""}`
+        : `<p class="small muted">Descartada.</p>`}</div>`).join("")}</div>`;
+}
+async function downloadCv(cvDoc, lang, kind, name, st) {
+  try {
+    cvBusy(st, kind === "pdf" ? "Creando el PDF…" : "Creando el documento de Word…");
+    const tools = await cvTools();
+    const blob = await (kind === "pdf" ? tools.cvPdf(cvDoc, lang) : tools.cvDocx(cvDoc, lang));
+    const where = await tools.saveBlob(blob, `${name}`.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 90) + `.${kind}`);
+    cvOk(st, where ? `Guardado en ${where}.` : "Descargado.");
+  } catch (e) { cvFail(st, e); }
+}
+
+// hoja de proyectos (en «Proyectos y skills»)
+function sheetCard(box, redraw) {
+  const C = S.cv, n = C.projects.filter((p) => p.source === "sheet").length;
+  box.innerHTML = `<section class="card"><h2>Hoja de proyectos</h2>
+      <p class="muted">Si tienes un documento con tus proyectos, súbelo: la IA saca cada proyecto (nombre, enlace, stack y qué hiciste) y lo añade a la lista.</p>
+      ${n ? `<p class="muted">Ahora: ${n} proyectos de <strong>${esc(C.sheetName || "tu hoja")}</strong>.</p>` : ""}
+      <label for="sh-file">Archivo</label><input type="file" id="sh-file" accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain">
+      <details style="margin-top:8px"><summary>O pegar el texto</summary><label for="sh-text" class="sr-only">Texto de la hoja de proyectos</label><textarea id="sh-text" rows="5"></textarea></details>
+      <div class="row" style="margin-top:8px"><button class="secondary" id="sh-load">Leer proyectos</button></div>
+      <p class="status" id="sh-st" role="status"></p></section>`;
+  $("#sh-load", box).onclick = async () => {
+    const st = $("#sh-st", box), b = $("#sh-load", box);
+    try {
+      cvBusy(st, "Leyendo el archivo…"); b.disabled = true;
+      const { text, name } = await cvSourceText($("#sh-file", box), $("#sh-text", box));
+      if (text.length < 40) throw new Error("No hay suficiente texto. Elige el archivo o pega su texto.");
+      cvBusy(st, "La IA está sacando los proyectos…");
+      const r = await api("/api/cv/parse", { text, kind: "projects", today: nowISO() });
+      C.projects = [...C.projects.filter((p) => p.source !== "sheet"), ...r.projects.map((p) => ({ ...p, id: uid(), source: "sheet", on: true }))];
+      C.sheetName = name; save();
+      redraw(); toast(`${r.projects.length} proyectos añadidos.`);
+    } catch (e) { cvFail(st, e); b.disabled = false; }
+  };
+}
+
+// ---------- LinkedIn ----------
+async function copyText(t, btn) {
+  try { await navigator.clipboard.writeText(t); }
+  catch { const a = Object.assign(document.createElement("textarea"), { value: t }); document.body.append(a); a.select(); document.execCommand("copy"); a.remove(); }
+  const old = btn.textContent; btn.textContent = "Copiado ✓"; setTimeout(() => (btn.textContent = old), 1500);
+}
+function cvLinkedin(box) {
+  const C = S.cv, L = C.linkedin;
+  const block = (id, title, text, max) => `<div class="li-block"><div class="row" style="justify-content:space-between"><h3>${title}</h3><button class="secondary small-btn" data-copy="${id}">Copiar</button></div>
+    ${max ? `<p class="small muted">${text.length} / ${max} caracteres</p>` : ""}<pre class="patch-text" id="li-${id}">${esc(text)}</pre></div>`;
+  box.innerHTML = `<section class="card"><h2>Tu perfil de LinkedIn</h2>
       ${C.base ? "" : `<p class="status error">Primero carga tu CV en «Mi CV».</p>`}
-      <p class="muted">Se escribe en el idioma de la oferta, con sus palabras clave donde de verdad las tienes, y con lo más relevante primero.
-        No inventa empresas, fechas, cifras ni skills.${C.skills ? "" : " Consejo: ajusta antes tus skills en «Proyectos y skills»."}</p>
-      <label for="of-sel">Oferta</label>
-      <select id="of-sel">${offers.map((o) => `<option value="${esc(o.id)}">${esc(o.title)}</option>`).join("")}<option value="new">Pegar otra oferta…</option></select>
-      <div id="of-new" ${offers.length ? "hidden" : ""}><label for="of-title">Puesto y empresa</label><input type="text" id="of-title" placeholder="Frontend Developer · Acme">
-        <label for="of-text">Texto de la oferta</label><textarea id="of-text" rows="7"></textarea></div>
-      <div class="row" style="margin-top:8px"><button class="primary" id="of-go" ${C.base ? "" : "disabled"}>Adaptar CV</button>
-        ${C.offers.length ? `<button class="secondary" id="of-del">Borrar esta oferta</button>` : ""}</div>
-      <p class="status" id="of-st" role="status"></p></section>
+      <p class="muted">El consultor escribe tu perfil a partir de tu CV, tus proyectos y tus skills, con las palabras que buscan los reclutadores, listo para copiar en cada apartado de LinkedIn.</p>
+      <div class="cv-grid"><div><label for="li-lang">Idioma del perfil</label><select id="li-lang"><option value="en" ${L?.lang !== "es" ? "selected" : ""}>Inglés (recomendado para remoto)</option><option value="es" ${L?.lang === "es" ? "selected" : ""}>Español</option></select></div>
+        <div><label for="li-target">Puesto que buscas</label><input type="text" id="li-target" value="${esc(C.liTarget || "Junior Frontend / React Developer")}"></div></div>
+      <details style="margin-top:8px" ${C.liCurrent ? "open" : ""}><summary>Revisar también mi perfil actual</summary>
+        <p class="muted small">En LinkedIn: tu perfil → «Más» → «Guardar en PDF». Sube ese PDF o pega el texto de tu perfil.</p>
+        <label for="li-file">PDF del perfil</label><input type="file" id="li-file" accept=".pdf,.txt,application/pdf,text/plain">
+        <label for="li-cur">O el texto</label><textarea id="li-cur" rows="5">${esc(C.liCurrent || "")}</textarea></details>
+      <div class="row" style="margin-top:8px"><button class="primary" id="li-go" ${C.base ? "" : "disabled"}>${L ? "Rehacer el perfil" : "Crear mi perfil de LinkedIn"}</button></div>
+      <p class="status" id="li-st" role="status"></p></section>
+    ${L ? `${L.review?.score ? `<section class="card"><h2>Tu perfil actual</h2>
+        <div class="sum-grid"><div class="sum-tile"><b>${L.review.score}</b><span>de 100</span></div></div>
+        ${L.review.issues_es.length ? `<h3>Lo que falla</h3><ul>${L.review.issues_es.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+        ${L.review.mismatches_es.length ? `<h3>No coincide con tu CV</h3><ul>${L.review.mismatches_es.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</section>` : ""}
+      <section class="card" id="li-out"><h2>Perfil propuesto · ${L.lang === "es" ? "español" : "inglés"}</h2><p class="muted small">${esc(L.at)}</p>
+        ${block("headline", "Titular", L.headline, 220)}
+        ${block("about", "Acerca de", L.about, 2600)}
+        ${L.experience.map((e, i) => block(`exp${i}`, `Experiencia · ${esc(e.title)} — ${esc(e.company)} <span class="muted small">${esc(e.dates)}</span>`, e.description, 2000)).join("")}
+        ${L.projects.map((p, i) => block(`pj${i}`, `Proyecto · ${esc(p.name)}`, [p.url, p.description].filter(Boolean).join("\n"))).join("")}
+        ${block("top", "Aptitudes destacadas (fija estas 5)", L.top_skills.join(", "))}
+        ${block("skills", "Más aptitudes", L.skills.join(", "))}
+        <div class="li-block"><h3>«Open to work» (solo visible para reclutadores)</h3><ul class="small">
+          <li><strong>Puestos:</strong> ${L.open_to_work.titles.map(esc).join(" · ")}</li><li><strong>Ubicaciones:</strong> ${L.open_to_work.locations.map(esc).join(" · ")}</li>
+          <li><strong>Modalidad:</strong> ${L.open_to_work.workplace.map(esc).join(" · ")}</li><li><strong>Tipo:</strong> ${L.open_to_work.types.map(esc).join(" · ")}</li></ul></div>
+        ${block("url", "URL personalizada", L.custom_url)}
+        <h3>Ideas para «Destacados»</h3><ul>${L.featured_es.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+        <h3>Mejoras rápidas</h3><ul>${L.tips_es.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></section>` : ""}`;
+  box.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = () => copyText($(`#li-${b.dataset.copy}`, box).textContent, b)));
+  $("#li-go", box).onclick = async () => {
+    const st = $("#li-st", box), b = $("#li-go", box);
+    try {
+      b.disabled = true;
+      let current = $("#li-cur", box).value.trim();
+      if ($("#li-file", box).files?.[0]) { cvBusy(st, "Leyendo tu perfil…"); current = await (await cvTools()).readFileText($("#li-file", box).files[0]); }
+      C.liCurrent = current.slice(0, 15000); C.liTarget = $("#li-target", box).value.trim();
+      cvBusy(st, "El consultor está escribiendo tu perfil (unos 30-60 s)…");
+      C.linkedin = { ...(await api("/api/cv/linkedin", { cv: C.base, projects: usedProjects(), skills: C.skills?.skills || [], lang: $("#li-lang", box).value, target: C.liTarget, current: C.liCurrent, today: nowISO() })), at: nowISO() };
+      save(); cvLinkedin(box); $("#li-out", box).scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) { cvFail(st, e); b.disabled = false; }
+  };
+}
+
+// ---------- CV por oferta ----------
+function cvVersions(box) {
+  const C = S.cv, v = C.versions.find((x) => x.id === cvOpen), offer = (id) => S.offers.find((o) => o.id === id);
+  box.innerHTML = `<section class="card"><h2>CV adaptado a una oferta</h2>
+      <p class="muted">Solo cuando una oferta lo merece: el CV en el idioma de la oferta, con sus palabras clave donde de verdad las tienes y lo más relevante primero. No inventa empresas, fechas, cifras ni skills.</p>
+      ${!C.base ? `<p class="status error">Primero carga tu CV en «Mi CV».</p>` : !S.offers.length ? `<p>No tienes ofertas. <button class="link-btn" id="to-offers">Añade una en «Ofertas»</button>.</p>`
+        : `<label for="vs-of">Oferta</label><div class="row"><select id="vs-of" style="flex:1;min-width:200px">${S.offers.map((o) => `<option value="${o.id}" ${v?.offerId === o.id ? "selected" : ""}>${esc(o.title)}</option>`).join("")}</select><button class="primary" id="vs-go">Adaptar CV</button></div>`}
+      <p class="status" id="vs-st" role="status"></p></section>
     ${v ? `<section class="card" id="cvv"><h2>${esc(v.title)}</h2>
       <p class="muted">${v.lang === "en" ? "En inglés" : "En español"} · ${esc(v.at)}</p>
       <div class="sum-grid"><div class="sum-tile"><b>${v.fit}%</b><span>encaje con la oferta (según lo que puedes demostrar)</span></div></div>
       ${v.keywords?.length ? `<p><strong>Palabras clave de la oferta en tu CV:</strong> ${v.keywords.map(esc).join(" · ")}</p>` : ""}
       ${v.missing_es?.length ? `<h3>Lo que pide y aún no tienes</h3><ul>${v.missing_es.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>
-        <p class="muted small">Puedes convertir esto en estudio: en <a href="#test" data-go-test>Test y oferta</a>, analiza la oferta y crea un plan a medida.</p>` : ""}
+        ${offer(v.offerId) && !planOf(v.offerId) ? `<p class="muted small">Puedes convertirlo en estudio: <button class="link-btn" id="vs-plan">crea un plan para esta oferta</button>.</p>` : ""}` : ""}
       ${v.changes_es?.length ? `<details><summary>Qué se adaptó</summary><ul>${v.changes_es.map((m) => `<li>${esc(m)}</li>`).join("")}</ul></details>` : ""}
       <h3>Revisa y ajusta</h3>${cvFormHTML(v.cv, "cvv")}
       <div class="row" style="margin-top:12px"><button class="primary" id="cvv-pdf">Descargar PDF</button><button class="secondary" id="cvv-docx">Descargar Word</button><button class="secondary" id="cvv-save">Guardar cambios</button></div>
@@ -729,52 +1067,28 @@ function cvTailor(box, root) {
     ${C.versions.length ? `<section class="card"><h2>Versiones guardadas</h2><ul class="clean">${C.versions.map((x) => `<li class="row" style="justify-content:space-between">
       <span><strong>${esc(x.title)}</strong> <span class="muted small">${x.lang.toUpperCase()} · ${x.fit}% · ${esc(x.at)}</span></span>
       <span class="row"><button class="secondary" data-open="${x.id}" ${x.id === cvOpen ? 'aria-current="true"' : ""}>Abrir</button><button class="secondary" data-vdel="${x.id}" aria-label="Borrar la versión ${esc(x.title)}">Borrar</button></span></li>`).join("")}</ul></section>` : ""}`;
-  const sel = $("#of-sel", box), neu = $("#of-new", box);
-  sel.onchange = () => { neu.hidden = sel.value !== "new"; if (!neu.hidden) $("#of-title", box).focus(); };
-  if (!offers.length) sel.value = "new";
-  $("#of-del", box)?.addEventListener("click", () => {
-    if (sel.value === "job" || sel.value === "new") return toast("Esa oferta no se puede borrar desde aquí.");
-    C.offers = C.offers.filter((o) => o.id !== sel.value); save(); cvTailor(box, root);
-  });
-  box.querySelector("[data-go-test]")?.addEventListener("click", (e) => { e.preventDefault(); go("test"); });
-  box.querySelectorAll("[data-open]").forEach((b) => (b.onclick = () => { cvOpen = b.dataset.open; cvTailor(box, root); $("#cvv", box)?.scrollIntoView({ block: "start" }); }));
+  $("#to-offers", box)?.addEventListener("click", () => cvGo("offers"));
+  $("#vs-plan", box)?.addEventListener("click", () => { offerPlan = null; cvGo("offers"); setTimeout(() => $(`[data-mkplan="${v.offerId}"]`)?.click(), 0); });
+  box.querySelectorAll("[data-open]").forEach((b) => (b.onclick = () => { cvOpen = b.dataset.open; cvVersions(box); $("#cvv", box)?.scrollIntoView({ block: "start" }); }));
   box.querySelectorAll("[data-vdel]").forEach((b) => (b.onclick = () => {
     if (!confirm("¿Borrar esta versión del CV?")) return;
-    C.versions = C.versions.filter((x) => x.id !== b.dataset.vdel); if (cvOpen === b.dataset.vdel) cvOpen = null; save(); cvTailor(box, root);
+    C.versions = C.versions.filter((x) => x.id !== b.dataset.vdel); if (cvOpen === b.dataset.vdel) cvOpen = null; save(); cvVersions(box);
   }));
-  $("#of-go", box).onclick = async () => {
-    const st = $("#of-st", box), b = $("#of-go", box);
-    let offer = offers.find((o) => o.id === sel.value);
-    if (sel.value === "new") {
-      const text = $("#of-text", box).value.trim(), title = $("#of-title", box).value.trim() || text.split("\n")[0].slice(0, 70);
-      if (text.length < 150) { cvFail(st, new Error("Pega el texto completo de la oferta.")); return $("#of-text", box).focus(); }
-      offer = { id: uid(), title, text }; C.offers.push(offer); save();
-    }
+  $("#vs-go", box)?.addEventListener("click", async () => {
+    const st = $("#vs-st", box), b = $("#vs-go", box);
     try {
       cvBusy(st, "La IA está adaptando tu CV (unos 30-60 s)…"); b.disabled = true;
-      const r = await api("/api/cv/tailor", { cv: C.base, skills: C.skills?.skills || [], projects: usedProjects(), offer: offer.text, today: nowISO() });
-      const ver = { id: uid(), offerId: offer.id, title: offer.title.replace(/ \(oferta objetivo\)$/, ""), at: nowISO(), ...r };
-      C.versions = [ver, ...C.versions].slice(0, 20); cvOpen = ver.id; save();
-      cvTailor(box, root); cvOk($("#of-st", box), "Listo: revisa la versión adaptada y descárgala.");
+      await tailorTo(offer($("#vs-of", box).value));
+      cvVersions(box); cvOk($("#vs-st", box), "Listo: revisa la versión adaptada y descárgala.");
       $("#cvv", box).scrollIntoView({ behavior: "smooth", block: "start" }); $("#cvv h2", box).tabIndex = -1; $("#cvv h2", box).focus({ preventScroll: true });
     } catch (e) { cvFail(st, e); b.disabled = false; }
-  };
+  });
   if (!v) return;
   const current = () => (v.cv = readCvForm($("#cvv-form", box)));
   $("#cvv-save", box).onclick = () => { current(); save(); cvOk($("#cvv-st", box), "Guardado."); };
-  const fileName = (ext) => `CV ${v.cv.name || ""} - ${v.title}`.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 90) + `.${ext}`;
-  const download = async (kind) => {
-    const st = $("#cvv-st", box);
-    try {
-      current(); save(); cvBusy(st, kind === "pdf" ? "Creando el PDF…" : "Creando el documento de Word…");
-      const tools = await cvTools();
-      const blob = await (kind === "pdf" ? tools.cvPdf(v.cv, v.lang) : tools.cvDocx(v.cv, v.lang));
-      const where = await tools.saveBlob(blob, fileName(kind));
-      cvOk(st, where ? `Guardado en ${where}.` : "Descargado.");
-    } catch (e) { cvFail(st, e); }
-  };
-  $("#cvv-pdf", box).onclick = () => download("pdf");
-  $("#cvv-docx", box).onclick = () => download("docx");
+  const name = `CV ${v.cv.name || ""} - ${v.title}`;
+  $("#cvv-pdf", box).onclick = () => { current(); save(); downloadCv(v.cv, v.lang, "pdf", name, $("#cvv-st", box)); };
+  $("#cvv-docx", box).onclick = () => { current(); save(); downloadCv(v.cv, v.lang, "docx", name, $("#cvv-st", box)); };
 }
 
 // ---------- vistas ----------
@@ -874,7 +1188,9 @@ function plan(el) {
     <section class="card" ${panel("weeks")}>
       <h2>${S.plan ? esc(S.plan.title) : "Tu plan de 8 semanas"}</h2>
       <p class="muted">Semana ${currentWeek() + 1} de ${WEEKS.length} · unos 75 minutos al día: ${daily().map((t) => `${t.label} ${t.min}′`).join(" · ")}.
-        Objetivo: ${S.job ? `la oferta «${esc(S.job.title)}»` : "la oferta de Junior React Developer de referencia"} (<a href="#test" data-go-test>cambiar</a>).</p>
+        Objetivo: ${S.job ? `la oferta «${esc(S.job.title)}»` : "la oferta de Junior React Developer de referencia"} (<a href="#cv" data-go-jobs>tus ofertas</a>).</p>
+      <div class="row">${S.plans?.length ? `<label for="plan-sel">Plan activo</label><select id="plan-sel" style="flex:1;min-width:200px">${planOptions()}</select>` : ""}
+        <button class="secondary" data-go-jobs>Crear un plan para una oferta</button></div>
       ${S.placement ? `<p>Test inicial (${esc(S.placement.date)}): <strong>${esc(S.placement.level)}</strong> · inglés ${esc(S.placement.english_cefr)} → empezaste en la semana ${off() + 1}.</p>`
         : `<p><button class="primary" id="gotest">Haz el test inicial (25 min)</button> <span class="muted">para empezar en la semana que te corresponde.</span></p>`}
       <div class="weeks">${WEEKS.map((wk, i) => `
@@ -902,6 +1218,12 @@ function plan(el) {
     </section>`;
   $("#gotest")?.addEventListener("click", () => go("test"));
   el.querySelectorAll("[data-go-test]").forEach((a) => a.onclick = (e) => { e.preventDefault(); go("test"); });
+  el.querySelectorAll("[data-go-jobs]").forEach((a) => a.onclick = (e) => { e.preventDefault(); cvGo("offers"); });
+  $("#plan-sel", el)?.addEventListener("change", (e) => {
+    const id = e.target.value, name = e.target.selectedOptions[0].textContent;
+    if (confirm(`¿Cambiar a «${name}»? Vuelves a la semana en la que lo dejaste; tus resultados y tarjetas valen para todos los planes.`)) switchPlan(id);
+    else e.target.value = activePlanId();
+  });
   const wireToday = () => {
     el.querySelectorAll("#today [data-go]").forEach((b) => b.onclick = () => go(b.dataset.go));
     el.querySelector("#today [data-go-test]")?.addEventListener("click", (e) => { e.preventDefault(); go("test"); });
@@ -1494,33 +1816,26 @@ async function aiCard(box) {
 }
 
 // ---------- plan a medida: la IA rehace las semanas para la oferta y lo que te falta; se revisa y edita antes de usarlo ----------
-function planCard(box) {
-  const cur = S.plan?.weeks.length || 8;
+// crea un plan para una oferta de la lista (Empleo → Ofertas); se añade a S.plans y se puede activar
+function planCard(box, offer) {
+  const cur = 8;
   box.innerHTML = `<section class="card"><h2>Plan a medida</h2>
-    <p>La IA rehace las semanas para <strong>${esc(S.job?.title || "la oferta de Junior React de referencia")}</strong> según lo que pide y lo que te falta (tus resultados${S.placement ? " y tu test de nivel" : ""}). Si la oferta pide algo que no está en el plan (TypeScript, Next.js…), lo añade como área nueva. Antes de usarlo puedes revisarlo y editarlo.</p>
-    <p class="muted">Plan actual: <strong>${S.plan ? `${esc(S.plan.title)} (desde ${esc(S.plan.created)})` : "estándar de 8 semanas"}</strong>.${S.job ? "" : " Para adaptarlo a otra oferta, analízala arriba primero."}</p>
+    <p>La IA rehace las semanas para <strong>${esc(offer.title)}</strong> según lo que pide y lo que te falta (tus resultados${S.placement ? " y tu test de nivel" : ""}). Si la oferta pide algo que no está en el plan (TypeScript, Next.js…), lo añade como área nueva. Antes de usarlo puedes revisarlo y editarlo.</p>
+    <p class="muted">Tus resultados, tarjetas y CV valen para todos tus planes: cada plan solo cambia el orden y el foco de las semanas.</p>
     <div class="row"><label for="pl-n">Semanas que tienes</label>
-      <select id="pl-n">${Array.from({ length: 9 }, (_, i) => i + 4).map((n) => `<option ${n === cur ? "selected" : ""}>${n}</option>`).join("")}</select>
-      <button class="primary" id="pl-go">Crear plan a medida</button>${S.plan ? `<button class="secondary" id="pl-std">Volver al plan estándar</button>` : ""}</div>
+      <select id="pl-n">${Array.from({ length: 12 }, (_, i) => i + 1).map((n) => `<option value="${n}" ${n === cur ? "selected" : ""}>${n}${n < 4 ? " (sprint para la entrevista)" : ""}</option>`).join("")}</select>
+      <button class="primary" id="pl-go">Crear plan</button></div>
+    <p class="muted small" id="pl-short" ${cur < 4 ? "" : "hidden"}>Con menos de 4 semanas no da para aprenderlo todo: el plan se centra en las bases que más pide la oferta y en llegar preparado a la entrevista, con un proyecto pequeño que puedas terminar.</p>
     <div id="pl-out" aria-live="polite"></div></section>`;
   const out = $("#pl-out", box);
-  // al cambiar de plan: los días vuelven a empezar hoy y los hitos del proyecto se reinician (el repo se conserva);
-  // replaceState guarda antes una copia del progreso, así que el plan anterior se puede recuperar en Ajustes → Copias
-  const switchTo = (plan) => {
-    const next = { ...S, start: today(), weekOffset: plan ? 0 : (S.placement?.start_week || 1) - 1, project: { repo: S.project?.repo || "", done: {}, reviews: {} } };
-    if (plan) next.plan = plan; else delete next.plan;
-    replaceState(next);
-  };
-  $("#pl-std", box)?.addEventListener("click", () => {
-    if (confirm("¿Volver al plan estándar de 8 semanas? Los días vuelven a empezar hoy y los hitos del proyecto se reinician. Tus resultados se conservan y el plan actual queda en las copias.")) switchTo(null);
-  });
+  $("#pl-n", box).onchange = (e) => ($("#pl-short", box).hidden = Number(e.target.value) >= 4);
   const gen = async () => {
     const b = $("#pl-go", box), n = Number($("#pl-n", box).value);
     b.disabled = true; out.innerHTML = spin(`Diseñando tu plan de ${n} semanas… (puede tardar un minuto)`);
     try {
       const p = await api("/api/plan", {
         weeks: n, placement: S.placement,
-        job: S.job ? { title: S.job.title, weights: S.job.weights, extras: S.job.extras, text: S.job.text } : null,
+        job: { title: offer.title, weights: offer.weights, extras: offer.extras, text: offer.text },
         readiness: STANDARD.areas.map((a) => ({ id: a.id, pct: readiness(S, a.id)?.pct ?? null })),
       });
       preview(p, n);
@@ -1540,14 +1855,16 @@ function planCard(box) {
         <label for="pl-m${i}">Hito del proyecto</label><input id="pl-m${i}" value="${esc(w.milestone.title)}">
         <label for="pl-k${i}">Tareas del hito (una por línea)</label><textarea id="pl-k${i}" rows="4">${esc(w.milestone.tasks.join("\n"))}</textarea>
         <p class="muted" lang="en">Entrevista: ${w.interview.map(esc).join(" · ")}</p></details>`).join("")}
-      <div class="row" style="margin-top:12px"><button class="primary" id="pl-use">Usar este plan</button><button class="secondary" id="pl-again">Regenerar</button></div>`;
+      <div class="row" style="margin-top:12px"><button class="primary" id="pl-use">Guardar este plan</button><button class="secondary" id="pl-again">Regenerar</button></div>`;
     $("#pl-again", out).onclick = gen;
     $("#pl-use", out).onclick = () => {
       const weeks = p.weeks.map((w, i) => ({ ...w,
         theme: $(`#pl-t${i}`, out).value.trim() || w.theme, topics: $(`#pl-p${i}`, out).value.trim() || w.topics,
         milestone: { title: $(`#pl-m${i}`, out).value.trim() || w.milestone.title, tasks: $(`#pl-k${i}`, out).value.split("\n").map((t) => t.trim()).filter(Boolean) } }));
-      if (!confirm(`¿Usar «${p.title}»? Empieza hoy en la semana 1 de ${n}; los hitos del proyecto se reinician. Tus resultados, tarjetas y repo se conservan, y el plan actual queda en las copias.`)) return;
-      switchTo({ title: p.title, project: p.project, extraAreas: p.extraAreas, weeks, created: today() });
+      const plan = { id: uid(), offerId: offer.id, title: p.title, project: p.project, extraAreas: p.extraAreas, weeks, created: today() };
+      (S.plans ||= []).push(plan); save(); offerPlan = null;
+      if (confirm(`Plan «${p.title}» guardado. ¿Empezar con él ahora? Empieza hoy en la semana 1 de ${n}. Tus resultados y tarjetas se conservan, y tu plan actual queda guardado tal cual.`)) return switchPlan(plan.id);
+      cvGo("offers"); toast("Plan guardado: actívalo cuando quieras desde la oferta o desde Plan.");
     };
     $("#pl-use", out).focus();
   }
@@ -1564,14 +1881,11 @@ function test(el) {
         <p>Tres partes: <strong>teoría</strong> (2 preguntas de cada requisito: ${areas.length * 2} en total), <strong>un ejercicio de React</strong> con tests y <strong>una pregunta de entrevista en inglés</strong> (habla 1-2 minutos).</p>
         <p class="muted">Responde sin buscar nada: el objetivo es medir, no acertar.${S.placement ? ` Último resultado: <strong>${esc(S.placement.level)}</strong> (${esc(S.placement.date)}). Repetirlo vuelve a fijar tu semana de inicio.` : ""}</p>
         <div class="row"><button class="primary" id="go">Empezar el test</button>${welcome ? `<button class="secondary" id="skip">Ahora no, ir al plan</button>` : ""}</div><div id="st0"></div></section>
-        <section class="card"><h2>Analizar una oferta</h2>
-        <p>Pega la descripción de una oferta que te interese: la IA la traduce a los requisitos del plan, con su peso, y tu mapa de preparación y el veredicto «listo para postular» pasan a medirse contra ella.</p>
-        <p class="muted">Objetivo actual: <strong>${S.job ? esc(S.job.title) : "oferta de Junior React Developer de referencia"}</strong>${S.job ? ` (${esc(S.job.date)})` : ""}.</p>
-        <label for="job">Descripción de la oferta</label><textarea id="job" rows="8" spellcheck="false"></textarea>
-        <div class="row" style="margin-top:8px"><button class="primary" id="job-go">Analizar</button>${S.job ? `<button class="secondary" id="job-reset">Volver a la oferta de referencia</button>` : ""}</div>
-        <div id="job-out"></div></section>
-        <div id="plan-card"></div>`;
-      planCard($("#plan-card"));
+        <section class="card"><h2>Ofertas y planes</h2>
+        <p>Tus ofertas, un plan de estudio para cada una y tu CV adaptado están en <strong>Empleo</strong>.</p>
+        <p class="muted">Oferta activa: <strong>${S.job ? esc(S.job.title) : "oferta de Junior React Developer de referencia"}</strong>.</p>
+        <button class="secondary" id="to-jobs">Ir a Empleo → Ofertas</button></section>`;
+      $("#to-jobs").onclick = () => cvGo("offers");
       $("#go").onclick = async () => {
         const b = $("#go"); b.disabled = true; $("#st0").innerHTML = spin(`Preparando las ${areas.length * 2} preguntas…`);
         // el ejercicio se prepara mientras respondes la teoría
@@ -1583,23 +1897,6 @@ function test(el) {
         } catch (e) { $("#st0").innerHTML = `<p class="status error">${esc(e.message)}</p>`; b.disabled = false; }
       };
       $("#skip")?.addEventListener("click", () => go("plan"));
-      $("#job-reset")?.addEventListener("click", () => { delete S.job; save(); test(el); toast("Objetivo: la oferta de referencia."); });
-      $("#job-go").onclick = async () => {
-        const text = $("#job").value.trim(), out = $("#job-out"), b = $("#job-go");
-        if (text.length < 80) return $("#job").focus();
-        b.disabled = true; out.innerHTML = spin("Analizando la oferta…");
-        try {
-          const r = await api("/api/job", { text, areas: STANDARD.areas.map((a) => a.id) });
-          r.areas = r.areas.filter((a) => AREA[a.id]);
-          const w = Object.fromEntries(AREAS.map((a) => [a.id, 0]));
-          r.areas.forEach((a) => (w[a.id] = Math.max(1, Math.min(3, Math.round(a.weight)))));
-          out.innerHTML = `<h3>${esc(r.title)}</h3><ul class="amap">${r.areas.sort((a, b) => b.weight - a.weight).map((a) => `<li><span class="w${w[a.id]}">${esc(AREA[a.id]?.label || a.id)}</span><span class="muted" style="grid-column:span 2">${esc(a.why_es)}</span></li>`).join("")}</ul>
-            ${r.extras_es.length ? `<p><strong>Fuera del plan:</strong> ${r.extras_es.map(esc).join(" · ")}</p>` : ""}<p class="muted">Inglés: ${esc(r.english_es)}</p>
-            <button class="primary" id="job-use">Usar esta oferta como objetivo</button>`;
-          $("#job-use").onclick = () => { S.job = { title: r.title, weights: w, extras: r.extras_es, english: r.english_es, text: text.slice(0, 6000), date: today() }; save(); toast("Objetivo actualizado: mira tu mapa en Plan → Progreso."); test(el); };
-        } catch (e) { out.innerHTML = `<p class="status error">${esc(e.message)}</p>`; }
-        b.disabled = false;
-      };
     }
     $("#view").focus();
   }
@@ -1698,7 +1995,7 @@ function settingsTabs(el) {
 // ---------- Consumo de IA: qué proveedor y modelo contestó, tokens, tiempo y fallos (para decidir mejoras) ----------
 const USE_FN = {
   "/api/quiz": "Preguntas de teoría", "/api/theory/grade": "Corrección de teoría", "/api/exercise": "Ejercicio de código", "/api/code/review": "Code review",
-  "/api/interview/grade": "Nota de la entrevista", "/api/diagnose": "Diagnóstico", "/api/job": "Análisis de oferta", "/api/cv/parse": "Leer CV o proyectos", "/api/cv/skills": "Skills del CV", "/api/cv/tailor": "CV adaptado a oferta", "/api/project/review": "Revisión del proyecto",
+  "/api/interview/grade": "Nota de la entrevista", "/api/diagnose": "Diagnóstico", "/api/job": "Análisis de oferta", "/api/cv/parse": "Leer CV o proyectos", "/api/cv/skills": "Skills del CV", "/api/cv/tailor": "CV adaptado a oferta", "/api/cv/review": "Diagnóstico del CV", "/api/cv/coach": "Consultor de CV", "/api/cv/linkedin": "Perfil de LinkedIn", "/api/cv/market": "Lo que piden tus ofertas", "/api/project/review": "Revisión del proyecto",
   "/api/plan": "Plan a medida", "/api/transcribe": "Dictado", "/api/chat": "Conversación / entrevista", "/api/feedback": "Corrección de la conversación",
   "/api/listening": "Escuchar", "/api/placement": "Test de nivel", "/api/reading": "Lectura", "/api/writing": "Escritura", "/api/exam": "Simulacro",
   "/api/exam/grade": "Nota del simulacro", "/api/pronounce": "Pronunciación", app: "Otras",

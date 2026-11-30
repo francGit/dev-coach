@@ -1,7 +1,8 @@
 // Backend de Dev Coach dentro de la app de Android: atiende las mismas rutas /api/* que server.mjs,
 // pero en el propio teléfono. La IA va directa a Gemini con la clave que pones en Ajustes;
 // el progreso se guarda en archivos de la app y, si lo vinculas, en el progreso.json de tu Drive.
-import { Capacitor, registerPlugin } from "@capacitor/core";
+import { Capacitor, CapacitorHttp, registerPlugin } from "@capacitor/core";
+import { radarJobs } from "../core/radar.mjs";
 import { Filesystem, Directory, Encoding } from "@capacitor/filesystem";
 import { Preferences } from "@capacitor/preferences";
 import { TextToSpeech } from "@capacitor-community/text-to-speech";
@@ -227,7 +228,8 @@ if (Capacitor.isNativePlatform()) {
     "/api/transcribe": transcribe, "/api/keys": keysRoute, "/api/usage": usageRoute, "/api/plan": AI.plan,
     "/api/tts": tts,
     "/api/quiz": AI.quiz, "/api/theory/grade": AI.theoryGrade, "/api/exercise": AI.exercise, "/api/code/review": AI.codeReview,
-    "/api/chat": AI.chat, "/api/interview/grade": AI.interviewGrade, "/api/diagnose": AI.diagnose, "/api/job": AI.job, "/api/cv/parse": AI.cvParse, "/api/cv/skills": AI.cvSkills, "/api/cv/tailor": AI.cvTailor, "/api/project/review": AI.projectReview,
+    "/api/chat": AI.chat, "/api/interview/grade": AI.interviewGrade, "/api/diagnose": AI.diagnose, "/api/job": AI.job, "/api/cv/parse": AI.cvParse, "/api/cv/skills": AI.cvSkills, "/api/cv/tailor": AI.cvTailor, "/api/cv/review": AI.cvReview, "/api/cv/coach": AI.cvCoach, "/api/cv/linkedin": AI.cvLinkedin, "/api/cv/market": AI.cvMarket,
+    "/api/radar/jobs": (b) => radarJobs(b, async (url, headers) => { const r = await CapacitorHttp.get({ url, headers, connectTimeout: 20000, readTimeout: 20000 }); return { status: r.status, data: r.data }; }), "/api/project/review": AI.projectReview,
   };
   const respond = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   async function handle(path, raw) {

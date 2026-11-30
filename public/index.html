@@ -178,6 +178,21 @@
   .pill-tag { display:inline-block; font-size:12px; font-weight:600; padding:2px 10px; border-radius:999px; background:var(--soft); color:var(--muted); }
   .small-btn { min-height:36px; padding:6px 14px; font-size:14px; }
   .link-btn { background:none; border:0; padding:4px 0; color:var(--muted); text-decoration:underline; cursor:pointer; font:inherit; }
+  .offers .offer { padding:16px 0; border-bottom:1px solid var(--line); } .offers .offer:last-child { border-bottom:0; }
+  .offers .offer h3 { margin:0 0 4px; } .offers .offer p { margin:4px 0; }
+  .pill-tag.on { background:var(--pill); color:var(--pill-text); }
+  ul.diag, ul.offers { list-style:none; padding-left:0; }
+  .diag li { padding:8px 0; border-bottom:1px solid var(--line); }
+  .st { display:inline-block; min-width:84px; text-align:center; font-size:12px; font-weight:700; padding:2px 10px; border-radius:999px; border:1.5px solid currentColor; }
+  .st-good { color:var(--ok); } .st-improve { color:var(--text); } .st-missing { color:var(--bad); }
+  .chat { display:flex; flex-direction:column; gap:10px; margin:12px 0; }
+  .msg { padding:12px 16px; border-radius:20px; max-width:88%; white-space:pre-wrap; line-height:1.5; }
+  .msg.me { align-self:flex-end; background:var(--pill); color:var(--pill-text); border-bottom-right-radius:6px; }
+  .msg.bot { align-self:flex-start; background:var(--soft); border-bottom-left-radius:6px; }
+  .patch { margin-top:10px; padding:12px; border-radius:16px; background:var(--card); border:1.5px solid var(--line); white-space:normal; }
+  .patch.applied { border-color:var(--ok); } .patch.discarded { opacity:.7; }
+  .patch-text { white-space:pre-wrap; font:inherit; font-size:14px; line-height:1.5; margin:6px 0; padding:10px 12px; border-radius:12px; background:var(--soft); overflow-wrap:anywhere; }
+  .li-block { margin:16px 0; } .li-block h3 { margin:0; }
   @keyframes spin { to { transform:rotate(360deg); } }
   @keyframes pulse { 50% { opacity:.25; } }
   @media (prefers-reduced-motion: reduce) { .spinner, .rec-dot { animation:none; } }
@@ -195,7 +210,7 @@
     <button data-view="project"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="8" r="3"/><path d="M6 9v6M18 11a6 6 0 0 1-6 6H9"/></svg>Proyecto</button>
     <button data-view="review"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 10 5-10 5L2 7l10-5z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/></svg>Repaso</button>
     <button data-view="test"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>Test y oferta</button>
-    <button data-view="cv"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/></svg>CV</button>
+    <button data-view="cv"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>Empleo</button>
     <button data-view="settings"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Ajustes</button>
   </nav>
   <div class="side-stats" id="side-stats" aria-live="polite"></div>
