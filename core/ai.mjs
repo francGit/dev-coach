@@ -207,6 +207,40 @@ export const splitDialogue = (t) => (/^\s*A:/.test(t) ? t.replace(/\s+(?=[AB]:)/
 const AreaId = z.string().describe("An area id from the list given");
 // áreas del plan vigente (estándar o a medida): las manda la app como { id, label, desc }; si no, las estándar
 const areaList = (defs) => (defs?.length ? defs : AREAS).map((a) => (typeof a === "string" ? AREAS.find((x) => x.id === a) || { id: a, label: a, desc: "" } : a)).map((a) => `- ${a.id}: ${a.label}${a.desc ? ` (${a.desc})` : ""}`).join("\n");
+// ---------- CV: estructura, skills con evidencia y versión adaptada a una oferta ----------
+const CvDoc = z.object({
+  name: z.string(), headline: z.string().describe("Professional title line, e.g. 'Junior React Developer'"),
+  contact: z.object({ email: z.string(), phone: z.string(), location: z.string(), links: z.array(z.object({ label: z.string(), url: z.string() })) }),
+  summary: z.string().describe("2-4 sentence professional summary"),
+  experience: z.array(z.object({ role: z.string(), company: z.string(), location: z.string(), start: z.string(), end: z.string(), bullets: z.array(z.string()) })),
+  projects: z.array(z.object({ name: z.string(), url: z.string(), stack: z.array(z.string()), bullets: z.array(z.string()) })),
+  education: z.array(z.object({ degree: z.string(), school: z.string(), start: z.string(), end: z.string(), details: z.string() })),
+  skills: z.array(z.object({ group: z.string().describe("e.g. Frontend, State, Testing, Tools"), items: z.array(z.string()) })),
+  languages: z.array(z.object({ name: z.string(), level: z.string() })),
+  certifications: z.array(z.string()),
+});
+const CvProjects = z.object({
+  projects: z.array(z.object({ name: z.string(), url: z.string().describe("empty if none"), stack: z.array(z.string()), desc: z.string().describe("what the person built and achieved, 1-3 sentences, same language as the source") })),
+});
+const CvSkills = z.object({
+  skills: z.array(z.object({
+    name: z.string(), group: z.string().describe("Frontend, State, Testing, Backend, Tools, Soft…"),
+    level: z.enum(["strong", "working", "learning"]).describe("strong = used repeatedly in real projects or work; working = used at least once with evidence; learning = studied or practised only"),
+    evidence_es: z.string().describe("Which project, job or result backs it, Spanish, short"),
+  })),
+  notes_es: z.array(z.string()).describe("1-4 notes in Spanish: skills the CV claimed without evidence, or proven skills missing from the CV"),
+});
+const CvTailored = z.object({
+  lang: z.enum(["en", "es"]).describe("Language of the job ad; the CV is written in it"),
+  cv: CvDoc,
+  fit: z.number().describe("0-100 match between the candidate's real evidence and the ad"),
+  keywords: z.array(z.string()).describe("Keywords from the ad that the CV now includes because the candidate really has them"),
+  missing_es: z.array(z.string()).describe("What the ad asks for that the candidate lacks, Spanish, most important first"),
+  changes_es: z.array(z.string()).describe("3-6 short notes in Spanish on what was adapted and why"),
+});
+const CV_RULES = (today) => `Today is ${today}. Write CVs the way strong tech CVs are written now: one column, plain text that ATS systems parse (no tables, icons or photos), one page for a junior (two at most with real experience), reverse-chronological, a headline matching the target role, a 2-4 line summary, bullets that start with a strong verb and state the result (with a number only when the source gives one), skills grouped and limited to what is backed by evidence, links to GitHub and portfolio, no personal data beyond name, email, phone, city and links (no age, photo, ID or marital status).
+NEVER invent employers, roles, dates, degrees, numbers, projects or skills. You may reorder, merge, shorten, translate and reword what the candidate gave, and highlight what is relevant.`;
+const cvJSON = (x) => JSON.stringify(x ?? null).slice(0, 14000);
 const COACH = "You are a senior front-end engineer who mentors Spanish-speaking developers to get hired as Junior React Developers at international companies (remote, English-speaking teams). Technical content and code are in English, as at work; explanations for the learner are in Spanish.";
 
 const Question = z.object({
@@ -374,6 +408,38 @@ ${b.avoid?.length ? `Do not repeat these: ${b.avoid.slice(-15).join(" | ")}.\n` 
       const areas = (b.areas || []).map((a) => `${a.label}: ${a.pct}% (${a.ok}/${a.of})`).join("\n");
       return json({ schema: Diagnosis, effort: "medium", system: COACH, messages: [{ role: "user", content:
         `Placement test for the 8-week Junior React Developer plan.\nTheory results by area:\n${areas}\n\nCoding exercise: ${b.code ? `${b.code.passed}/${b.code.total} tests passed${b.code.gaveUp ? " (gave up)" : ""}.\nTask: ${String(b.code.prompt || "").slice(0, 1200)}\nCode:\n${String(b.code.code || "").slice(0, 4000)}` : "not done"}\n\nSpoken interview answer in English to "${b.spoken?.question || ""}":\n${String(b.spoken?.text || "(no answer)").slice(0, 3000)}` }] });
+    },
+    // CV: texto del currículum (o de la hoja de proyectos) → estructura
+    async cvParse(b) {
+      const text = String(b.text || "").slice(0, 30000);
+      if (b.kind === "projects") return json({ schema: CvProjects, effort: "low", system: CV_RULES(b.today), messages: [{ role: "user", content:
+        `Extract every project from this document exactly as described (keep its language). Do not add projects or technologies that are not in it.\n\nDOCUMENT:\n${text}` }] });
+      return json({ schema: CvDoc, effort: "low", system: CV_RULES(b.today), messages: [{ role: "user", content:
+        `Turn this CV into the structure, keeping its language and every fact as written (use empty strings or lists when something is missing). Group skills sensibly.\n\nCV:\n${text}` }] });
+    },
+    // skills con su evidencia: CV + proyectos + resultados en la app
+    async cvSkills(b) {
+      return json({ schema: CvSkills, effort: "low", system: `${CV_RULES(b.today)}\nYou assess a developer's skills honestly from evidence.`, messages: [{ role: "user", content:
+        `Build the skill list for this developer. Every skill needs evidence from the CV, a project or the practice results; a skill with no evidence anywhere is left out and mentioned in notes_es. Order by group, strongest first.
+CV:\n${cvJSON(b.cv)}
+PROJECTS (source: app = portfolio project built during the course, github = public repo, sheet = project sheet, manual = added by hand):\n${cvJSON(b.projects)}
+PRACTICE RESULTS IN THE COURSE (0-100 per area, from theory tests, coding exercises with real tests, interviews):\n${cvJSON(b.practice)}` }] });
+    },
+    // CV adaptado a una oferta, en el idioma de la oferta y sin inventar nada
+    async cvTailor(b) {
+      const out = await json({ schema: CvTailored, effort: "medium", system: CV_RULES(b.today), messages: [{ role: "user", content:
+        `Adapt this candidate's CV to the job ad below. Write the whole CV in the language of the ad. Put first what the ad values most: headline for this role, summary aimed at this job, skills ordered by relevance to the ad (only skills from SKILLS or the CV), the most relevant projects and bullets first (drop weak or unrelated ones to keep one page), and use the ad's own keywords wherever the candidate really has that skill. Keep contact data, employers, dates and education exactly as given (translate only labels).
+CV:\n${cvJSON(b.cv)}
+SKILLS WITH EVIDENCE:\n${cvJSON(b.skills)}
+PROJECTS:\n${cvJSON(b.projects)}
+JOB AD:\n${String(b.offer || "").slice(0, 12000)}` }] });
+      // red de seguridad: ni empresas ni estudios que no estén en el CV original
+      const has = (hay, x) => !x || hay.some((h) => h && (h.toLowerCase().includes(x.toLowerCase()) || x.toLowerCase().includes(h.toLowerCase())));
+      const companies = (b.cv?.experience || []).map((e) => e.company), schools = (b.cv?.education || []).map((e) => e.school);
+      out.cv.experience = out.cv.experience.filter((e) => has(companies, e.company));
+      out.cv.education = out.cv.education.filter((e) => has(schools, e.school));
+      out.fit = Math.max(0, Math.min(100, Math.round(out.fit)));
+      return out;
     },
     async job(b) {
       return json({ schema: JobFit, effort: "low", system: COACH, messages: [{ role: "user", content: `Map this job ad to the areas (use exactly these ids). Anything the ad asks for that does not fit an area goes to extras_es.\nAreas:\n${areaList(b.areas)}\n\nJOB AD:\n${String(b.text || "").slice(0, 8000)}` }] });

@@ -227,7 +227,7 @@ if (Capacitor.isNativePlatform()) {
     "/api/transcribe": transcribe, "/api/keys": keysRoute, "/api/usage": usageRoute, "/api/plan": AI.plan,
     "/api/tts": tts,
     "/api/quiz": AI.quiz, "/api/theory/grade": AI.theoryGrade, "/api/exercise": AI.exercise, "/api/code/review": AI.codeReview,
-    "/api/chat": AI.chat, "/api/interview/grade": AI.interviewGrade, "/api/diagnose": AI.diagnose, "/api/job": AI.job, "/api/project/review": AI.projectReview,
+    "/api/chat": AI.chat, "/api/interview/grade": AI.interviewGrade, "/api/diagnose": AI.diagnose, "/api/job": AI.job, "/api/cv/parse": AI.cvParse, "/api/cv/skills": AI.cvSkills, "/api/cv/tailor": AI.cvTailor, "/api/project/review": AI.projectReview,
   };
   const respond = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   async function handle(path, raw) {
@@ -300,6 +300,12 @@ if (Capacitor.isNativePlatform()) {
   if (!window.speechSynthesis) window.speechSynthesis = { getVoices: () => [], cancel() {}, speak() {} };
   let speaking = 0;
   window.MOBILE = {
+    // CV exportado: a Documentos/DevCoach (base64), devuelve la ruta para mostrarla
+    async saveFile(name, base64) {
+      const path = `DevCoach/${name}`;
+      await Filesystem.writeFile({ path, data: base64, directory: Directory.Documents, recursive: true });
+      return `Documentos/${path}`;
+    },
     async speak(text, rate = 1) {
       const id = ++speaking;
       await TextToSpeech.stop().catch(() => {});

@@ -452,8 +452,333 @@ async function makeExercise(body, onTry) {
   throw new Error("No conseguí un ejercicio válido (la solución de referencia no pasaba sus propios tests). Prueba otra vez.");
 }
 
+// ---------- CV: subir el currículum, ajustar los skills con tus proyectos y adaptarlo a una oferta ----------
+let cvTab = "base", cvOpen = null; // pestaña abierta y versión adaptada abierta
+const CV_TABS = [["base", "Mi CV"], ["skills", "Proyectos y skills"], ["tailor", "Adaptar a una oferta"]];
+const cvTools = () => import("./cv-tools.js");
+const uid = () => Math.random().toString(36).slice(2, 9);
+const nowISO = () => new Date().toISOString().slice(0, 10);
+const LEVEL = { strong: "Dominado", working: "Con experiencia", learning: "Aprendiendo" };
+
+// el proyecto del curso: lo que ya hiciste en «Proyecto» (hitos marcados y revisiones aprobadas)
+function appProject() {
+  const P = S.project || { done: {}, reviews: {} };
+  const tasks = WEEKS.flatMap((w, i) => (P.done?.[i] || []).map((on, k) => (on ? w.milestone.tasks[k] : null))).filter(Boolean);
+  const ok = Object.values(P.reviews || {}).filter((r) => r?.approve).length;
+  return {
+    id: "app", source: "app", on: S.cv?.appOn !== false,
+    name: S.plan?.project?.name || "Monthly requests platform", url: P.repo || "",
+    stack: ["React", "Redux Toolkit", "React Testing Library", "JavaScript"],
+    desc: `${S.plan?.project?.pitch_es || "App para gestionar solicitudes mensuales."} Hecho: ${tasks.slice(0, 25).join("; ") || "aún nada marcado"}.${ok ? ` ${ok} hitos con code review aprobado.` : ""}`,
+  };
+}
+const cvProjects = () => [appProject(), ...(S.cv?.projects || [])];
+const usedProjects = () => cvProjects().filter((p) => p.on).map(({ source, name, url, stack, desc }) => ({ source, name, url, stack, desc }));
+const practice = () => AREAS.map((a) => ({ area: a.label, score: readiness(S, a.id)?.pct ?? null })).filter((x) => x.score !== null);
+
+// formulario editable del CV: cada sección en un cuadro de texto con un formato sencillo
+const CV_HELP = {
+  links: "Una por línea: Nombre | https://…",
+  skills: "Un grupo por línea: Frontend: React, TypeScript",
+  experience: "Puesto | Empresa | Ciudad | Inicio | Fin\n- logro\n- logro\n(línea en blanco entre puestos)",
+  projects: "Nombre | https://… | React, Redux\n- qué hiciste\n(línea en blanco entre proyectos)",
+  education: "Título | Centro | Inicio | Fin\nDetalle opcional\n(línea en blanco entre estudios)",
+  languages: "Uno por línea: Inglés | B2",
+  certifications: "Una por línea",
+};
+const blocks = (t) => String(t || "").split(/\n\s*\n/).map((b) => b.split("\n").map((l) => l.trim()).filter(Boolean)).filter((b) => b.length);
+const cells = (l) => l.split("|").map((x) => x.trim());
+const bul = (ls) => ls.filter((l) => /^[-•*]/.test(l)).map((l) => l.replace(/^[-•*]\s*/, ""));
+function cvToForm(cv) {
+  const c = cv.contact || {};
+  return {
+    name: cv.name || "", headline: cv.headline || "", email: c.email || "", phone: c.phone || "", location: c.location || "",
+    links: (c.links || []).map((l) => `${l.label} | ${l.url}`).join("\n"), summary: cv.summary || "",
+    skills: (cv.skills || []).map((g) => `${g.group}: ${g.items.join(", ")}`).join("\n"),
+    experience: (cv.experience || []).map((e) => [[e.role, e.company, e.location, e.start, e.end].join(" | "), ...e.bullets.map((b) => `- ${b}`)].join("\n")).join("\n\n"),
+    projects: (cv.projects || []).map((p) => [[p.name, p.url, (p.stack || []).join(", ")].join(" | "), ...p.bullets.map((b) => `- ${b}`)].join("\n")).join("\n\n"),
+    education: (cv.education || []).map((e) => [[e.degree, e.school, e.start, e.end].join(" | "), e.details].filter(Boolean).join("\n")).join("\n\n"),
+    languages: (cv.languages || []).map((l) => `${l.name} | ${l.level}`).join("\n"),
+    certifications: (cv.certifications || []).join("\n"),
+  };
+}
+function formToCv(f) {
+  const lines = (t) => String(t || "").split("\n").map((l) => l.trim()).filter(Boolean);
+  return {
+    name: f.name.trim(), headline: f.headline.trim(), summary: f.summary.trim(),
+    contact: { email: f.email.trim(), phone: f.phone.trim(), location: f.location.trim(), links: lines(f.links).map((l) => { const [label, url] = cells(l); return url ? { label, url } : { label: "", url: label }; }) },
+    skills: lines(f.skills).map((l) => { const i = l.indexOf(":"); return { group: i > 0 ? l.slice(0, i).trim() : "", items: (i > 0 ? l.slice(i + 1) : l).split(",").map((x) => x.trim()).filter(Boolean) }; }),
+    experience: blocks(f.experience).map((b) => { const [role = "", company = "", location = "", start = "", end = ""] = cells(b[0]); return { role, company, location, start, end, bullets: bul(b.slice(1)) }; }),
+    projects: blocks(f.projects).map((b) => { const [name = "", url = "", stack = ""] = cells(b[0]); return { name, url, stack: stack.split(",").map((x) => x.trim()).filter(Boolean), bullets: bul(b.slice(1)) }; }),
+    education: blocks(f.education).map((b) => { const [degree = "", school = "", start = "", end = ""] = cells(b[0]); return { degree, school, start, end, details: b.slice(1).join(" ") }; }),
+    languages: lines(f.languages).map((l) => { const [name, level = ""] = cells(l); return { name, level }; }),
+    certifications: lines(f.certifications),
+  };
+}
+function cvFormHTML(cv, p) {
+  const f = cvToForm(cv);
+  const input = (k, label, type = "text") => `<div><label for="${p}-${k}">${label}</label><input type="${type}" id="${p}-${k}" data-k="${k}" value="${esc(f[k])}"></div>`;
+  const area = (k, label, rows) => `<label for="${p}-${k}">${label}</label>${CV_HELP[k] ? `<p class="muted small" id="${p}-${k}-h">${esc(CV_HELP[k]).replace(/\n/g, "<br>")}</p>` : ""}
+    <textarea id="${p}-${k}" data-k="${k}" rows="${rows}" ${CV_HELP[k] ? `aria-describedby="${p}-${k}-h"` : ""}>${esc(f[k])}</textarea>`;
+  return `<div class="cv-form" id="${p}-form">
+    <div class="cv-grid">${input("name", "Nombre")}${input("headline", "Titular (puesto)")}</div>
+    <div class="cv-grid">${input("email", "Email", "email")}${input("phone", "Teléfono", "tel")}${input("location", "Ciudad")}</div>
+    ${area("links", "Enlaces (GitHub, portafolio, LinkedIn)", 3)}${area("summary", "Resumen", 4)}${area("skills", "Skills", 5)}
+    ${area("experience", "Experiencia", 9)}${area("projects", "Proyectos", 8)}${area("education", "Formación", 4)}
+    ${area("languages", "Idiomas", 2)}${area("certifications", "Certificaciones", 2)}</div>`;
+}
+const readCvForm = (box) => formToCv(Object.fromEntries([...box.querySelectorAll("[data-k]")].map((x) => [x.dataset.k, x.value])));
+
+function cv(el) {
+  S.cv ||= { base: null, projects: [], github: { user: "" }, skills: null, offers: [], versions: [] };
+  el.innerHTML = `<div class="tabs" role="tablist" aria-label="CV">${CV_TABS.map(([id, label]) =>
+    `<button role="tab" id="tab-cv-${id}" aria-controls="tp-cv-${id}" aria-selected="${cvTab === id}" tabindex="${cvTab === id ? 0 : -1}" data-tab="${id}">${label}</button>`).join("")}</div>
+    ${CV_TABS.map(([id]) => `<div role="tabpanel" id="tp-cv-${id}" aria-labelledby="tab-cv-${id}" tabindex="0" ${cvTab === id ? "" : "hidden"}></div>`).join("")}`;
+  const tabs = [...el.querySelectorAll("[role=tab]")];
+  const draw = { base: cvBase, skills: cvSkills, tailor: cvTailor };
+  const pick = (t, focus = true) => {
+    cvTab = t.dataset.tab;
+    tabs.forEach((x) => { const on = x === t; x.setAttribute("aria-selected", on); x.tabIndex = on ? 0 : -1; $(`#tp-cv-${x.dataset.tab}`, el).hidden = !on; });
+    draw[cvTab]($(`#tp-cv-${cvTab}`, el), el);
+    if (focus) t.focus();
+  };
+  tabs.forEach((t, i) => {
+    t.onclick = () => pick(t);
+    t.onkeydown = (e) => {
+      const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (d) { e.preventDefault(); pick(tabs[(i + d + tabs.length) % tabs.length]); }
+      else if (e.key === "Home") { e.preventDefault(); pick(tabs[0]); } else if (e.key === "End") { e.preventDefault(); pick(tabs.at(-1)); }
+    };
+  });
+  pick(tabs.find((t) => t.dataset.tab === cvTab), false);
+}
+const cvBusy = (st, msg) => { st.className = "status muted"; st.innerHTML = `<span class="spinner" aria-hidden="true"></span>${esc(msg)}`; };
+const cvFail = (st, e) => { st.className = "status error"; st.textContent = e.message; };
+const cvOk = (st, msg) => { st.className = "status good"; st.textContent = msg; };
+
+// lee un archivo o el texto pegado
+async function cvSourceText(fileInput, textarea) {
+  const f = fileInput.files?.[0];
+  if (f) { const { readFileText } = await cvTools(); return { text: await readFileText(f), name: f.name }; }
+  return { text: textarea.value.trim(), name: "texto pegado" };
+}
+
+function cvBase(box) {
+  const C = S.cv;
+  box.innerHTML = `<section class="card"><h2>Tu currículum</h2>
+      <p class="muted">Sube tu CV (PDF, Word .docx o texto) o pega su texto. La IA lo ordena en secciones que puedes revisar y corregir; luego se adapta a cada oferta sin inventar nada.
+        Se envía a la IA que tengas en Ajustes, como la oferta. El archivo no se guarda: solo el texto.</p>
+      ${C.base ? `<p class="muted">Cargado de <strong>${esc(C.sourceName || "tu CV")}</strong> · ${esc(C.baseAt || "")}.</p>` : ""}
+      <label for="cv-file">Archivo</label><input type="file" id="cv-file" accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain">
+      <details style="margin-top:8px"><summary>O pegar el texto</summary><label for="cv-text" class="sr-only">Texto del CV</label><textarea id="cv-text" rows="6"></textarea></details>
+      <div class="row" style="margin-top:8px"><button class="primary" id="cv-load">${C.base ? "Volver a cargar" : "Cargar CV"}</button></div>
+      <p class="status" id="cv-st" role="status"></p>
+    </section>
+    ${C.base ? `<section class="card"><h2>Revisa tu CV</h2><p class="muted">Corrige lo que la IA haya leído mal. Esta es la base de todas las versiones.</p>
+      ${cvFormHTML(C.base, "cvb")}
+      <div class="row" style="margin-top:12px"><button class="primary" id="cvb-save">Guardar cambios</button></div><p class="status" id="cvb-st" role="status"></p></section>` : ""}
+    <section class="card"><h2>Hoja de proyectos</h2>
+      <p class="muted">Si tienes un documento con tus proyectos, súbelo: la IA saca cada proyecto (nombre, enlace, stack y qué hiciste) y los añade a «Proyectos y skills».</p>
+      ${(C.projects || []).some((p) => p.source === "sheet") ? `<p class="muted">Ahora: ${C.projects.filter((p) => p.source === "sheet").length} proyectos de <strong>${esc(C.sheetName || "tu hoja")}</strong>.</p>` : ""}
+      <label for="sh-file">Archivo</label><input type="file" id="sh-file" accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain">
+      <details style="margin-top:8px"><summary>O pegar el texto</summary><label for="sh-text" class="sr-only">Texto de la hoja de proyectos</label><textarea id="sh-text" rows="5"></textarea></details>
+      <div class="row" style="margin-top:8px"><button class="secondary" id="sh-load">Leer proyectos</button></div>
+      <p class="status" id="sh-st" role="status"></p></section>`;
+  $("#cv-load", box).onclick = async () => {
+    const st = $("#cv-st", box), b = $("#cv-load", box);
+    try {
+      cvBusy(st, "Leyendo el archivo…"); b.disabled = true;
+      const { text, name } = await cvSourceText($("#cv-file", box), $("#cv-text", box));
+      if (text.length < 200) throw new Error("No hay suficiente texto. Elige el archivo de tu CV o pega su texto.");
+      cvBusy(st, "La IA está ordenando tu CV (unos 20-40 s)…");
+      C.base = await api("/api/cv/parse", { text, today: nowISO() });
+      C.sourceName = name; C.baseAt = nowISO(); save();
+      cvBase(box); cvOk($("#cv-st", box), "CV cargado. Revísalo abajo y guarda si corriges algo.");
+      $("#cvb-form", box)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) { cvFail(st, e); b.disabled = false; }
+  };
+  $("#cvb-save", box)?.addEventListener("click", () => {
+    C.base = readCvForm($("#cvb-form", box)); C.baseAt = nowISO(); save();
+    cvOk($("#cvb-st", box), "Guardado.");
+  });
+  $("#sh-load", box).onclick = async () => {
+    const st = $("#sh-st", box), b = $("#sh-load", box);
+    try {
+      cvBusy(st, "Leyendo el archivo…"); b.disabled = true;
+      const { text, name } = await cvSourceText($("#sh-file", box), $("#sh-text", box));
+      if (text.length < 40) throw new Error("No hay suficiente texto. Elige el archivo o pega su texto.");
+      cvBusy(st, "La IA está sacando los proyectos…");
+      const r = await api("/api/cv/parse", { text, kind: "projects", today: nowISO() });
+      C.projects = [...(C.projects || []).filter((p) => p.source !== "sheet"), ...r.projects.map((p) => ({ ...p, id: uid(), source: "sheet", on: true }))];
+      C.sheetName = name; save();
+      cvBase(box); cvOk($("#sh-st", box), `${r.projects.length} proyectos añadidos a «Proyectos y skills».`);
+    } catch (e) { cvFail(st, e); b.disabled = false; }
+  };
+}
+
+const SRC = { app: "Del curso", github: "GitHub", sheet: "Hoja de proyectos", manual: "Añadido a mano" };
+async function githubRepos(user) {
+  const gh = (u) => fetch(`https://api.github.com/${u}`, { headers: { accept: "application/vnd.github+json" } }).then(async (r) => {
+    if (r.status === 404) throw new Error("No existe ese usuario de GitHub.");
+    if (r.status === 403) throw new Error("GitHub limita las consultas sin cuenta: prueba dentro de una hora.");
+    if (!r.ok) throw new Error(`GitHub respondió ${r.status}.`);
+    return r.json();
+  });
+  const repos = (await gh(`users/${encodeURIComponent(user)}/repos?per_page=100&sort=pushed`)).filter((r) => !r.fork && !r.archived).slice(0, 12);
+  // README de los más recientes (cuenta para el límite de 60 consultas por hora)
+  const readme = await Promise.all(repos.slice(0, 8).map((r) => fetch(`https://api.github.com/repos/${r.full_name}/readme`, { headers: { accept: "application/vnd.github.raw" } }).then((x) => (x.ok ? x.text() : ""), () => "")));
+  return repos.map((r, i) => ({
+    id: `gh-${r.id}`, source: "github", on: true, name: r.name, url: r.homepage || r.html_url,
+    stack: [r.language, ...(r.topics || [])].filter(Boolean).slice(0, 8),
+    desc: [r.description, (readme[i] || "").replace(/<[^>]+>|!\[[^\]]*\]\([^)]*\)|[#>*`_]/g, " ").replace(/\s+/g, " ").trim().slice(0, 600)].filter(Boolean).join(" — ") || "(sin descripción)",
+  }));
+}
+
+function cvSkills(box) {
+  const C = S.cv, sk = C.skills;
+  const list = cvProjects();
+  box.innerHTML = `<section class="card"><h2>Tus proyectos</h2>
+      <p class="muted">Marca los que cuentan para tu CV. Con ellos y tus resultados del curso se ajustan los skills.</p>
+      <ul class="clean cv-projects">${list.map((p) => `<li class="cv-proj">
+        <label class="row"><input type="checkbox" data-on="${esc(p.id)}" ${p.on ? "checked" : ""}> <strong>${esc(p.name)}</strong> <span class="pill-tag">${SRC[p.source]}</span></label>
+        <p class="muted small">${p.stack?.length ? `${esc(p.stack.join(", "))} · ` : ""}${p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.url)}</a>` : "sin enlace"}</p>
+        <p class="small">${esc(p.desc).slice(0, 400)}</p>
+        ${p.source === "app" ? "" : `<button class="secondary small-btn" data-del="${esc(p.id)}" aria-label="Quitar ${esc(p.name)}">Quitar</button>`}</li>`).join("")}</ul>
+    </section>
+    <section class="card"><h2>Desde GitHub</h2>
+      <p class="muted">Lee tus repositorios públicos (sin forks): nombre, lenguaje, temas, descripción y el README.</p>
+      <label for="gh-user">Usuario de GitHub</label>
+      <div class="row"><input type="text" id="gh-user" value="${esc(C.github?.user || "")}" autocomplete="off" spellcheck="false" style="flex:1;min-width:160px"><button class="secondary" id="gh-go">Leer repos</button></div>
+      <p class="status" id="gh-st" role="status">${C.github?.at ? `Leído el ${esc(C.github.at)}.` : ""}</p></section>
+    <section class="card"><h2>Añadir un proyecto a mano</h2>
+      <form id="pj-add"><div class="cv-grid"><div><label for="pa-name">Nombre</label><input type="text" id="pa-name" required></div><div><label for="pa-url">Enlace</label><input type="url" id="pa-url" placeholder="https://"></div></div>
+      <label for="pa-stack">Stack (separado por comas)</label><input type="text" id="pa-stack" placeholder="React, TypeScript, Vite">
+      <label for="pa-desc">Qué hiciste y qué lograste</label><textarea id="pa-desc" rows="3" required></textarea>
+      <div class="row" style="margin-top:8px"><button class="secondary">Añadir</button></div></form></section>
+    <section class="card" id="sk-card"><h2>Skills con evidencia</h2>
+      <p class="muted">La IA cruza tu CV, los proyectos marcados y tus resultados del curso. Cada skill dice qué la respalda; lo que no tiene respaldo no sube.</p>
+      <div class="row"><button class="primary" id="sk-go">${sk ? "Volver a ajustar" : "Ajustar skills"}</button></div>
+      <p class="status" id="sk-st" role="status"></p>
+      ${sk ? `<p class="muted small">Ajustado el ${esc(sk.at)}.</p>
+        ${["strong", "working", "learning"].map((lv) => { const xs = sk.skills.filter((s) => s.level === lv); return xs.length ? `<h3>${LEVEL[lv]}</h3><ul class="clean cv-skills">${xs.map((s) => `<li><strong>${esc(s.name)}</strong> <span class="muted small">${esc(s.group)}</span><br><span class="small">${esc(s.evidence_es)}</span>
+          <button class="link-btn small" data-skdel="${esc(s.name)}" aria-label="Quitar ${esc(s.name)}">Quitar</button></li>`).join("")}</ul>` : ""; }).join("")}
+        ${sk.notes_es?.length ? `<h3>A tener en cuenta</h3><ul>${sk.notes_es.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}` : ""}
+    </section>`;
+  box.querySelectorAll("[data-on]").forEach((c) => (c.onchange = () => {
+    if (c.dataset.on === "app") C.appOn = c.checked; else C.projects.find((p) => p.id === c.dataset.on).on = c.checked;
+    save();
+  }));
+  box.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => { C.projects = C.projects.filter((p) => p.id !== b.dataset.del); save(); cvSkills(box); }));
+  box.querySelectorAll("[data-skdel]").forEach((b) => (b.onclick = () => { sk.skills = sk.skills.filter((s) => s.name !== b.dataset.skdel); save(); cvSkills(box); }));
+  $("#gh-go", box).onclick = async () => {
+    const st = $("#gh-st", box), user = $("#gh-user", box).value.trim().replace(/^@|^https?:\/\/github\.com\//g, "").split("/")[0];
+    if (!user) { cvFail(st, new Error("Escribe tu usuario de GitHub.")); return $("#gh-user", box).focus(); }
+    try {
+      cvBusy(st, "Leyendo tus repositorios…"); $("#gh-go", box).disabled = true;
+      const repos = await githubRepos(user);
+      const keep = new Map((C.projects || []).filter((p) => p.source === "github").map((p) => [p.id, p.on]));
+      C.projects = [...(C.projects || []).filter((p) => p.source !== "github"), ...repos.map((r) => ({ ...r, on: keep.get(r.id) ?? r.on }))];
+      C.github = { user, at: nowISO() }; save();
+      cvSkills(box); cvOk($("#gh-st", box), `${repos.length} repositorios leídos. Desmarca los que no quieras en el CV.`);
+    } catch (e) { cvFail(st, e); $("#gh-go", box).disabled = false; }
+  };
+  $("#pj-add", box).onsubmit = (e) => {
+    e.preventDefault();
+    C.projects.push({ id: uid(), source: "manual", on: true, name: $("#pa-name", box).value.trim(), url: $("#pa-url", box).value.trim(),
+      stack: $("#pa-stack", box).value.split(",").map((x) => x.trim()).filter(Boolean), desc: $("#pa-desc", box).value.trim() });
+    save(); cvSkills(box); toast("Proyecto añadido.");
+  };
+  $("#sk-go", box).onclick = async () => {
+    const st = $("#sk-st", box);
+    if (!C.base && !usedProjects().length) return cvFail(st, new Error("Primero carga tu CV o marca algún proyecto."));
+    try {
+      cvBusy(st, "La IA está ajustando tus skills (unos 20-40 s)…"); $("#sk-go", box).disabled = true;
+      const r = await api("/api/cv/skills", { cv: C.base, projects: usedProjects(), practice: practice(), today: nowISO() });
+      C.skills = { ...r, at: nowISO() }; save();
+      cvSkills(box); cvOk($("#sk-st", box), `${r.skills.length} skills con su evidencia.`);
+      $("#sk-card", box).scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) { cvFail(st, e); $("#sk-go", box).disabled = false; }
+  };
+}
+
+function cvTailor(box, root) {
+  const C = S.cv;
+  const offers = [...(S.job?.text ? [{ id: "job", title: `${S.job.title} (oferta objetivo)`, text: S.job.text }] : []), ...C.offers];
+  const v = C.versions.find((x) => x.id === cvOpen);
+  box.innerHTML = `<section class="card"><h2>Adaptar a una oferta</h2>
+      ${C.base ? "" : `<p class="status error">Primero carga tu CV en «Mi CV».</p>`}
+      <p class="muted">Se escribe en el idioma de la oferta, con sus palabras clave donde de verdad las tienes, y con lo más relevante primero.
+        No inventa empresas, fechas, cifras ni skills.${C.skills ? "" : " Consejo: ajusta antes tus skills en «Proyectos y skills»."}</p>
+      <label for="of-sel">Oferta</label>
+      <select id="of-sel">${offers.map((o) => `<option value="${esc(o.id)}">${esc(o.title)}</option>`).join("")}<option value="new">Pegar otra oferta…</option></select>
+      <div id="of-new" ${offers.length ? "hidden" : ""}><label for="of-title">Puesto y empresa</label><input type="text" id="of-title" placeholder="Frontend Developer · Acme">
+        <label for="of-text">Texto de la oferta</label><textarea id="of-text" rows="7"></textarea></div>
+      <div class="row" style="margin-top:8px"><button class="primary" id="of-go" ${C.base ? "" : "disabled"}>Adaptar CV</button>
+        ${C.offers.length ? `<button class="secondary" id="of-del">Borrar esta oferta</button>` : ""}</div>
+      <p class="status" id="of-st" role="status"></p></section>
+    ${v ? `<section class="card" id="cvv"><h2>${esc(v.title)}</h2>
+      <p class="muted">${v.lang === "en" ? "En inglés" : "En español"} · ${esc(v.at)}</p>
+      <div class="sum-grid"><div class="sum-tile"><b>${v.fit}%</b><span>encaje con la oferta (según lo que puedes demostrar)</span></div></div>
+      ${v.keywords?.length ? `<p><strong>Palabras clave de la oferta en tu CV:</strong> ${v.keywords.map(esc).join(" · ")}</p>` : ""}
+      ${v.missing_es?.length ? `<h3>Lo que pide y aún no tienes</h3><ul>${v.missing_es.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>
+        <p class="muted small">Puedes convertir esto en estudio: en <a href="#test" data-go-test>Test y oferta</a>, analiza la oferta y crea un plan a medida.</p>` : ""}
+      ${v.changes_es?.length ? `<details><summary>Qué se adaptó</summary><ul>${v.changes_es.map((m) => `<li>${esc(m)}</li>`).join("")}</ul></details>` : ""}
+      <h3>Revisa y ajusta</h3>${cvFormHTML(v.cv, "cvv")}
+      <div class="row" style="margin-top:12px"><button class="primary" id="cvv-pdf">Descargar PDF</button><button class="secondary" id="cvv-docx">Descargar Word</button><button class="secondary" id="cvv-save">Guardar cambios</button></div>
+      <p class="status" id="cvv-st" role="status"></p></section>` : ""}
+    ${C.versions.length ? `<section class="card"><h2>Versiones guardadas</h2><ul class="clean">${C.versions.map((x) => `<li class="row" style="justify-content:space-between">
+      <span><strong>${esc(x.title)}</strong> <span class="muted small">${x.lang.toUpperCase()} · ${x.fit}% · ${esc(x.at)}</span></span>
+      <span class="row"><button class="secondary" data-open="${x.id}" ${x.id === cvOpen ? 'aria-current="true"' : ""}>Abrir</button><button class="secondary" data-vdel="${x.id}" aria-label="Borrar la versión ${esc(x.title)}">Borrar</button></span></li>`).join("")}</ul></section>` : ""}`;
+  const sel = $("#of-sel", box), neu = $("#of-new", box);
+  sel.onchange = () => { neu.hidden = sel.value !== "new"; if (!neu.hidden) $("#of-title", box).focus(); };
+  if (!offers.length) sel.value = "new";
+  $("#of-del", box)?.addEventListener("click", () => {
+    if (sel.value === "job" || sel.value === "new") return toast("Esa oferta no se puede borrar desde aquí.");
+    C.offers = C.offers.filter((o) => o.id !== sel.value); save(); cvTailor(box, root);
+  });
+  box.querySelector("[data-go-test]")?.addEventListener("click", (e) => { e.preventDefault(); go("test"); });
+  box.querySelectorAll("[data-open]").forEach((b) => (b.onclick = () => { cvOpen = b.dataset.open; cvTailor(box, root); $("#cvv", box)?.scrollIntoView({ block: "start" }); }));
+  box.querySelectorAll("[data-vdel]").forEach((b) => (b.onclick = () => {
+    if (!confirm("¿Borrar esta versión del CV?")) return;
+    C.versions = C.versions.filter((x) => x.id !== b.dataset.vdel); if (cvOpen === b.dataset.vdel) cvOpen = null; save(); cvTailor(box, root);
+  }));
+  $("#of-go", box).onclick = async () => {
+    const st = $("#of-st", box), b = $("#of-go", box);
+    let offer = offers.find((o) => o.id === sel.value);
+    if (sel.value === "new") {
+      const text = $("#of-text", box).value.trim(), title = $("#of-title", box).value.trim() || text.split("\n")[0].slice(0, 70);
+      if (text.length < 150) { cvFail(st, new Error("Pega el texto completo de la oferta.")); return $("#of-text", box).focus(); }
+      offer = { id: uid(), title, text }; C.offers.push(offer); save();
+    }
+    try {
+      cvBusy(st, "La IA está adaptando tu CV (unos 30-60 s)…"); b.disabled = true;
+      const r = await api("/api/cv/tailor", { cv: C.base, skills: C.skills?.skills || [], projects: usedProjects(), offer: offer.text, today: nowISO() });
+      const ver = { id: uid(), offerId: offer.id, title: offer.title.replace(/ \(oferta objetivo\)$/, ""), at: nowISO(), ...r };
+      C.versions = [ver, ...C.versions].slice(0, 20); cvOpen = ver.id; save();
+      cvTailor(box, root); cvOk($("#of-st", box), "Listo: revisa la versión adaptada y descárgala.");
+      $("#cvv", box).scrollIntoView({ behavior: "smooth", block: "start" }); $("#cvv h2", box).tabIndex = -1; $("#cvv h2", box).focus({ preventScroll: true });
+    } catch (e) { cvFail(st, e); b.disabled = false; }
+  };
+  if (!v) return;
+  const current = () => (v.cv = readCvForm($("#cvv-form", box)));
+  $("#cvv-save", box).onclick = () => { current(); save(); cvOk($("#cvv-st", box), "Guardado."); };
+  const fileName = (ext) => `CV ${v.cv.name || ""} - ${v.title}`.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 90) + `.${ext}`;
+  const download = async (kind) => {
+    const st = $("#cvv-st", box);
+    try {
+      current(); save(); cvBusy(st, kind === "pdf" ? "Creando el PDF…" : "Creando el documento de Word…");
+      const tools = await cvTools();
+      const blob = await (kind === "pdf" ? tools.cvPdf(v.cv, v.lang) : tools.cvDocx(v.cv, v.lang));
+      const where = await tools.saveBlob(blob, fileName(kind));
+      cvOk(st, where ? `Guardado en ${where}.` : "Descargado.");
+    } catch (e) { cvFail(st, e); }
+  };
+  $("#cvv-pdf", box).onclick = () => download("pdf");
+  $("#cvv-docx", box).onclick = () => download("docx");
+}
+
 // ---------- vistas ----------
-const views = { plan, theory, code, interview, project, review, test, settings };
+const views = { plan, theory, code, interview, project, review, test, cv, settings };
 function go(name) {
   document.querySelectorAll("nav button").forEach((b) => b.toggleAttribute("aria-current", false));
   document.querySelector(`nav button[data-view="${name}"]`).setAttribute("aria-current", "page");
@@ -1373,7 +1698,7 @@ function settingsTabs(el) {
 // ---------- Consumo de IA: qué proveedor y modelo contestó, tokens, tiempo y fallos (para decidir mejoras) ----------
 const USE_FN = {
   "/api/quiz": "Preguntas de teoría", "/api/theory/grade": "Corrección de teoría", "/api/exercise": "Ejercicio de código", "/api/code/review": "Code review",
-  "/api/interview/grade": "Nota de la entrevista", "/api/diagnose": "Diagnóstico", "/api/job": "Análisis de oferta", "/api/project/review": "Revisión del proyecto",
+  "/api/interview/grade": "Nota de la entrevista", "/api/diagnose": "Diagnóstico", "/api/job": "Análisis de oferta", "/api/cv/parse": "Leer CV o proyectos", "/api/cv/skills": "Skills del CV", "/api/cv/tailor": "CV adaptado a oferta", "/api/project/review": "Revisión del proyecto",
   "/api/plan": "Plan a medida", "/api/transcribe": "Dictado", "/api/chat": "Conversación / entrevista", "/api/feedback": "Corrección de la conversación",
   "/api/listening": "Escuchar", "/api/placement": "Test de nivel", "/api/reading": "Lectura", "/api/writing": "Escritura", "/api/exam": "Simulacro",
   "/api/exam/grade": "Nota del simulacro", "/api/pronounce": "Pronunciación", app: "Otras",
