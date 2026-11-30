@@ -226,11 +226,12 @@ function audioUrl(text, voices) {
 }
 const prefetch = (voices, ...texts) => cfgReady.then(() => CFG.tts && texts.forEach((t) => audioUrl(t, voices).catch(() => {})));
 
-// la voz del sistema menos robótica: Premium/Mejorada > Siri > Samantha/Ava > cualquier en-US
+// la voz del sistema menos robótica en español: Premium/Mejorada > Siri > Mónica/Paulina/Jorge > cualquier es-*
+const spanishVoices = () => voices().filter((v) => /^es[-_]/i.test(v.lang) && !/Eddy|Flo|Grandma|Grandpa|Reed|Rocko|Sandy|Shelley/.test(v.name));
 function bestSystemVoice() {
-  const us = voices().filter((v) => v.lang === "en-US" && !/Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Wobble|Jester|Organ|Trinoids|Whisper|Zarvox|Superstar|Good News|Albert|Fred|Grandma|Grandpa|Eddy|Flo|Reed|Rocko|Sandy|Shelley|Junior|Ralph|Kathy/.test(v.name));
-  return us.find((v) => /Premium|Mejorada|Enhanced/i.test(v.name)) || us.find((v) => /Siri/i.test(v.name))
-    || us.find((v) => /^(Ava|Samantha|Allison|Susan|Tom|Nathan|Zoe|Evan)/.test(v.name)) || us[0] || voices()[0];
+  const es = spanishVoices();
+  return es.find((v) => /Premium|Mejorada|Enhanced/i.test(v.name)) || es.find((v) => /Siri/i.test(v.name))
+    || es.find((v) => /^(Mónica|Monica|Paulina|Jorge|Juan|Marisol|Diego|Angélica)/.test(v.name)) || es[0] || voices()[0];
 }
 function toast(msg) {
   const t = document.createElement("div");
@@ -260,7 +261,7 @@ async function speak(text, rate = S.rate, voices) {
   }
   return new Promise((resolve) => {
     const u = new SpeechSynthesisUtterance(text.replace(/^[AB]:\s*/gm, ""));
-    u.lang = "en-US"; u.rate = rate;
+    u.lang = "es-ES"; u.rate = rate;
     const v = voices().find((v) => v.name === S.voice) || bestSystemVoice();
     if (v) { u.voice = v; u.lang = v.lang; }
     u.onend = u.onerror = resolve;
@@ -344,7 +345,7 @@ function listenOnce(onInterim, onPhase, { auto = false } = {}) {
   return new Promise((resolve, reject) => {
     if (!SR) return reject(new Error("El dictado no está disponible. Mientras, escribe tu respuesta."));
     const rec = new SR();
-    rec.lang = "en-US"; rec.interimResults = true; rec.maxAlternatives = 1; rec.continuous = !auto;
+    rec.lang = "es-ES"; rec.interimResults = true; rec.maxAlternatives = 1; rec.continuous = !auto;
     let finalText = "";
     rec.onresult = (e) => {
       let interim = "";
@@ -1114,7 +1115,7 @@ function weekProgress(w) {
 const WHY = {
   theory: "Preguntas como las de un test técnico o una entrevista, de las áreas de la semana",
   code: "Un ejercicio con tests automáticos y code review de la IA",
-  interview: "Preguntas de entrevista por voz, en inglés, y su evaluación",
+  interview: "Preguntas de entrevista por voz y su evaluación",
   review: "Las tarjetas que tocan hoy (tus fallos y lecciones)",
   project: "Avanza el hito de la semana de tu proyecto de portafolio",
 };
@@ -1191,7 +1192,7 @@ function plan(el) {
         Objetivo: ${S.job ? `la oferta «${esc(S.job.title)}»` : "la oferta de Junior React Developer de referencia"} (<a href="#cv" data-go-jobs>tus ofertas</a>).</p>
       <div class="row">${S.plans?.length ? `<label for="plan-sel">Plan activo</label><select id="plan-sel" style="flex:1;min-width:200px">${planOptions()}</select>` : ""}
         <button class="secondary" data-go-jobs>Crear un plan para una oferta</button></div>
-      ${S.placement ? `<p>Test inicial (${esc(S.placement.date)}): <strong>${esc(S.placement.level)}</strong> · inglés ${esc(S.placement.english_cefr)} → empezaste en la semana ${off() + 1}.</p>`
+      ${S.placement ? `<p>Test inicial (${esc(S.placement.date)}): <strong>${esc(S.placement.level)}</strong> → empezaste en la semana ${off() + 1}.</p>`
         : `<p><button class="primary" id="gotest">Haz el test inicial (25 min)</button> <span class="muted">para empezar en la semana que te corresponde.</span></p>`}
       <div class="weeks">${WEEKS.map((wk, i) => `
         <button class="week" data-w="${i}" aria-pressed="${i === selWeek}">
@@ -1206,7 +1207,7 @@ function plan(el) {
       <h2>Semana ${selWeek + 1}: ${esc(w.theme)}</h2>
       <p><strong>Áreas:</strong> ${w.focus.map((id) => esc(AREA[id].label)).join(" · ")}</p>
       <p><strong>Temas:</strong> ${esc(w.topics)}</p>
-      <p><strong>Preguntas de entrevista:</strong></p><ul class="clean">${w.interview.map((s) => `<li lang="en">${esc(s)}</li>`).join("")}</ul>
+      <p><strong>Preguntas de entrevista:</strong></p><ul class="clean">${w.interview.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
       <p><strong>Proyecto · ${esc(w.milestone.title)}:</strong></p><ul class="clean">${w.milestone.tasks.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
       <h3>Registro diario</h3>
       <div class="table-wrap"><table><thead><tr><th scope="col">Tarea</th>${[1, 2, 3, 4, 5, 6, 7].map((d) => `<th scope="col">D${d}</th>`).join("")}</tr></thead><tbody>
@@ -1296,13 +1297,12 @@ function summaryHTML() {
 function quizUI(box, questions, { title, submitText = "Corregir", onDone }) {
   const picked = {};
   box.innerHTML = `<section class="card"><h2>${esc(title)}</h2>
-    <p class="muted">${questions.length} preguntas. Las de respuesta corta, contéstalas en inglés como en una entrevista (1-3 frases); se valora la idea, no el inglés. Cada pregunta trae debajo su traducción.</p>
+    <p class="muted">${questions.length} preguntas. Las de respuesta corta, contéstalas como en una entrevista (1-3 frases); se valora la idea, no la redacción.</p>
     <ol class="clean" id="qs">${questions.map((q, i) => `<li style="margin:18px 0">
-      <p class="q-en"><strong lang="en">${esc(q.question)}</strong> <span class="muted">· ${esc(AREA[q.area]?.label || q.area)}</span></p>
-      ${q.question_es ? `<p class="q-es">${esc(q.question_es)}</p>` : ""}
+      <p class="q-en"><strong>${esc(q.question)}</strong> <span class="muted">· ${esc(AREA[q.area]?.label || q.area)}</span></p>
       ${q.code ? pre(q.code) : ""}
-      ${q.kind === "mc" ? `<div role="group" aria-label="Opciones de la pregunta ${i + 1}">${q.options.map((o, j) => `<button class="secondary opt" data-q="${i}" data-o="${j}" aria-pressed="false" lang="en">${esc(o)}</button>`).join("")}</div>`
-        : `<label class="muted" for="sa${i}">Tu respuesta (en inglés)</label><textarea id="sa${i}" rows="3" lang="en" placeholder="Answer in English…"></textarea>`}
+      ${q.kind === "mc" ? `<div role="group" aria-label="Opciones de la pregunta ${i + 1}">${q.options.map((o, j) => `<button class="secondary opt" data-q="${i}" data-o="${j}" aria-pressed="false">${esc(o)}</button>`).join("")}</div>`
+        : `<label class="muted" for="sa${i}">Tu respuesta</label><textarea id="sa${i}" rows="3"></textarea>`}
       <div class="q-fb" id="fb${i}"></div></li>`).join("")}</ol>
     <button class="primary" id="grade">${submitText}</button><div id="q-st"></div></section>`;
   box.querySelectorAll(".opt").forEach((b) => b.onclick = () => {
@@ -1331,7 +1331,7 @@ function quizUI(box, questions, { title, submitText = "Corregir", onDone }) {
       });
       const ta = $(`#sa${i}`, box); if (ta) ta.readOnly = true;
       $(`#fb${i}`, box).innerHTML = `<p class="${r.score >= 70 ? "good" : "error"}"><strong>${r.q.kind === "mc" ? (r.score ? "Correcta" : "Incorrecta") : `${r.score}/100`}</strong>${r.feedback ? ` · ${esc(r.feedback)}` : ""}</p>
-        <p>${esc(r.q.explanation_es)}</p>${r.q.kind !== "mc" ? `<p class="muted">Respuesta modelo: <span lang="en">${esc(r.q.model_answer)}</span></p>` : ""}`;
+        <p>${esc(r.q.explanation_es)}</p>${r.q.kind !== "mc" ? `<p class="muted">Respuesta modelo: <span>${esc(r.q.model_answer)}</span></p>` : ""}`;
       // lo que fallas vuelve en Repaso
       if (r.score < 70) addCard(`${r.q.question}${r.q.code ? `\n\n${r.q.code}` : ""}`, r.q.model_answer, r.q.explanation_es);
     });
@@ -1392,8 +1392,8 @@ function theory(el) {
 // x: { title, area, prompt_en, prompt_es, starter, tests, solution, hints_es }. onDone({ passed, total, score, code, gaveUp, review })
 function exerciseUI(box, x, { draft, onDraft, review = true, onDone }) {
   let hints = 0, gaveUp = false, last = null;
-  box.innerHTML = `<section class="card"><h2 lang="en">${esc(x.title)}</h2><p class="muted">${esc(AREA[x.area]?.label || "")}</p>
-    ${x.prompt_en ? `<div class="prose" lang="en">${md(x.prompt_en)}</div><details class="es"><summary>En español</summary><div class="prose">${md(x.prompt_es)}</div></details>` : `<div class="prose">${md(x.prompt_es)}</div>`}
+  box.innerHTML = `<section class="card"><h2>${esc(x.title)}</h2><p class="muted">${esc(AREA[x.area]?.label || "")}</p>
+    <div class="prose">${md(x.prompt_es || x.prompt_en)}</div>
     <details><summary>Ver los tests</summary>${pre(x.tests)}</details>
     <div id="ed" style="margin:12px 0"></div>
     <div class="row"><button class="primary" id="run">Ejecutar tests</button><span class="muted">⌘/Ctrl + Enter</span>
@@ -1432,13 +1432,13 @@ function exerciseUI(box, x, { draft, onDraft, review = true, onDone }) {
     const t = last || { passed: 0, total: 0, code: ed.get() };
     const pct = t.total ? (100 * t.passed) / t.total : 0;
     const score = Math.round(Math.min(gaveUp ? 40 : 100, rv ? Math.min(rv.score, base()) : pct * base() / 100));
-    onDone({ ...t, score, gaveUp, review: rv, prompt: x.prompt_en || x.prompt_es });
+    onDone({ ...t, score, gaveUp, review: rv, prompt: x.prompt_es || x.prompt_en });
   }
   async function doReview() {
     const box2 = $("#rv", box), b = $("#cr", box); b.disabled = true;
     box2.innerHTML = spin("Revisando tu código…");
     try {
-      const r = await api("/api/code/review", { prompt: x.prompt_en || x.prompt_es, tests: x.tests, code: last.code });
+      const r = await api("/api/code/review", { prompt: x.prompt_es || x.prompt_en, tests: x.tests, code: last.code });
       addCard(`Lección de «${x.title}»`, r.lesson_es, "Code review");
       r.issues.filter((i) => ["blocker", "major"].includes(i.severity)).slice(0, 2).forEach((i) => addCard(i.code, i.suggestion, i.comment_es));
       box2.innerHTML = `<h3>Code review</h3>
@@ -1497,16 +1497,15 @@ function code(el) {
   };
 }
 
-// ---------- Entrevista técnica en inglés (voz) ----------
+// ---------- Entrevista técnica (voz) ----------
 let interviewMode = "week";
 function interview(el) {
   const w = WEEKS[currentWeek()];
   let history = [], topics = "", mock = false;
-  const level = S.results.filter((e) => e.kind === "interview").at(-1)?.cefr || S.placement?.english_cefr || "B1";
   el.innerHTML = `
     <section class="card">
-      <h2>Entrevista en inglés · semana ${currentWeek() + 1}</h2>
-      <p class="muted">Un entrevistador te hace preguntas técnicas y de experiencia en inglés, como en una primera entrevista para Junior React Developer. Al terminar, te evalúa lo técnico, la comunicación y el inglés, con respuestas modelo.</p>
+      <h2>Entrevista · semana ${currentWeek() + 1}</h2>
+      <p class="muted">Un entrevistador te hace preguntas técnicas y de experiencia, como en una primera entrevista para Junior React Developer. Al terminar, te evalúa lo técnico y la comunicación, con respuestas modelo.</p>
       <label for="iv-mode">Tipo</label>
       <select id="iv-mode">
         <option value="week">Práctica de la semana (10-15 min): ${esc(w.interview.join(" · "))}</option>
@@ -1519,7 +1518,7 @@ function interview(el) {
       <p class="muted">Consejo: pulsa <strong>Entrevista por voz</strong> para hablar sin tocar nada, como en una videollamada. Responde con ejemplos concretos de tus proyectos.</p>
     </section>
     <section class="card" id="room" hidden>
-      <div class="chat" id="chat" role="log" aria-label="Entrevista" lang="en"></div>
+      <div class="chat" id="chat" role="log" aria-label="Entrevista"></div>
       <div class="row" style="margin:8px 0">
         <button class="primary" id="hands" aria-pressed="false">${ICON.headphones} Entrevista por voz</button>
         <button class="secondary" id="done" hidden>Ya terminé de hablar</button>
@@ -1528,7 +1527,7 @@ function interview(el) {
       <p class="status muted" id="st" role="status"></p>
       <div class="row" id="manual">
         <button class="mic" id="mic" aria-pressed="false" aria-label="Grabar respuesta">${ICON.mic}</button>
-        <div style="flex:1;min-width:200px"><label for="say" class="muted">Tu respuesta (dicta o escribe)</label><textarea id="say" rows="3" lang="en"></textarea></div>
+        <div style="flex:1;min-width:200px"><label for="say" class="muted">Tu respuesta (dicta o escribe)</label><textarea id="say" rows="3"></textarea></div>
       </div>
       <div class="row" style="margin-top:8px">
         <button class="primary" id="send">Enviar</button>
@@ -1550,7 +1549,7 @@ function interview(el) {
     $("#send").disabled = true;
     let ok = true;
     try {
-      const { reply } = await api("/api/chat", { topics, mock, level, history });
+      const { reply } = await api("/api/chat", { topics, mock, history });
       history.push({ role: "assistant", content: reply }); render();
       st.textContent = forceVoice ? "Hablando…" : "";
       if (forceVoice || $("#autoplay").checked) await speak(reply);
@@ -1628,21 +1627,19 @@ function interview(el) {
     $("#end").disabled = true; fb.scrollIntoView({ behavior: "smooth", block: "start" });
     try {
       const r = await api("/api/interview/grade", { topics: mock ? "" : topics, history, areas: AREAS.map((a) => areaDef(a.id)) });
-      r.corrections.forEach((c) => addCard(c.original, c.corrected, c.explanation_es));
       r.questions.filter((q) => /falt|incomplet|incorrect|vag|no respond/i.test(q.verdict_es)).slice(0, 3).forEach((q) => addCard(q.question, q.model_answer, "Respuesta modelo de entrevista"));
-      addResult({ kind: "interview", area: "english", score: r.score, technical: r.technical, communication: r.communication, cefr: r.english_cefr, areas: r.areas, mock });
+      addResult({ kind: "interview", area: "english", score: r.score, technical: r.technical, communication: r.communication, areas: r.areas, mock });
       markDone("interview");
       fb.innerHTML = `
         <h2>Evaluación</h2>
         <div class="ring-row">${ring(r.score, "Global")}${ring(r.technical, "Técnica")}${ring(r.communication, "Comunicación")}
-          <div><p><span class="score">${esc(r.english_cefr)}</span> <span class="muted">inglés</span></p><p>¿Pasaría? <strong>${esc({ no: "No", "leaning no": "Probablemente no", "leaning yes": "Probablemente sí", yes: "Sí" }[r.hire_signal])}</strong></p></div></div>
+          <div><p>¿Pasaría? <strong>${esc({ no: "No", "leaning no": "Probablemente no", "leaning yes": "Probablemente sí", yes: "Sí" }[r.hire_signal])}</strong></p></div></div>
         <p>${esc(r.summary_es)}</p>
         <h3>Pregunta por pregunta</h3>
-        <ul class="clean">${r.questions.map((q, i) => `<li><strong lang="en">${esc(q.question)}</strong><br>${esc(q.verdict_es)}<br>
-          <span class="muted">Respuesta modelo:</span> <span lang="en">${esc(q.model_answer)}</span> <button class="secondary" data-ma="${i}" aria-label="Escuchar la respuesta modelo" style="min-height:32px;padding:2px 8px">▶</button></li>`).join("")}</ul>
-        ${r.corrections.length ? `<h3>Tu inglés</h3><ul class="clean">${r.corrections.map((c) => `<li><s lang="en">${esc(c.original)}</s> → <strong lang="en">${esc(c.corrected)}</strong><br><span class="muted">${esc(c.explanation_es)}</span></li>`).join("")}</ul>` : ""}
+        <ul class="clean">${r.questions.map((q, i) => `<li><strong>${esc(q.question)}</strong><br>${esc(q.verdict_es)}<br>
+          <span class="muted">Respuesta modelo:</span> <span>${esc(q.model_answer)}</span> <button class="secondary" data-ma="${i}" aria-label="Escuchar la respuesta modelo" style="min-height:32px;padding:2px 8px">▶</button></li>`).join("")}</ul>
         <h3>Próximo foco</h3><p>${esc(r.next_focus_es)}</p>
-        <p class="muted">Las correcciones y las respuestas modelo de lo que te costó pasaron a Repaso. Practica las respuestas modelo en voz alta.</p>
+        <p class="muted">Las respuestas modelo de lo que te costó pasaron a Repaso. Practica las respuestas modelo en voz alta.</p>
         <div class="row"><button class="primary" id="again">Seguir la entrevista</button><button class="secondary" id="fresh">Empezar otra</button></div>`;
       fb.querySelectorAll("[data-ma]").forEach((b) => b.onclick = () => speak(r.questions[b.dataset.ma].model_answer));
       $("#again").onclick = () => { $("#room").scrollIntoView({ behavior: "smooth", block: "end" }); say.focus(); };
@@ -1736,7 +1733,7 @@ function review(el) {
       <h2>Repaso · ${due.length} pendientes</h2>
       <p class="muted">${esc(c.note)}</p>
       ${multi(c.front)}
-      <p class="muted">Respóndete en voz alta (en inglés si es una pregunta de entrevista) antes de mirar.</p>
+      <p class="muted">Respóndete en voz alta antes de mirar.</p>
       <button class="primary" id="show">Mostrar respuesta</button>
       <div id="back" hidden>
         <div class="prose"><strong>${/\n/.test(c.back) ? pre(c.back) : esc(c.back)}</strong></div>
@@ -1758,7 +1755,7 @@ function review(el) {
 }
 
 // ---------- Test inicial y análisis de ofertas ----------
-const SPOKEN_Q = "Tell me about a React project you built or worked on: what did it do, how did you manage state, and what was one technical decision you made?";
+const SPOKEN_Q = "Háblame de un proyecto con React que hayas hecho o en el que hayas trabajado: qué hacía, cómo manejabas el estado y una decisión técnica que tomaste.";
 // ---------- Ajustes → Proveedores de IA: se usan en cadena; si uno está saturado o sin cupo, contesta el siguiente ----------
 // las claves nunca vuelven a la app: el servidor (o el teléfono) solo dice si están puestas
 async function aiCard(box) {
@@ -1854,7 +1851,7 @@ function planCard(box, offer) {
         <label for="pl-p${i}">Temas</label><textarea id="pl-p${i}" rows="2">${esc(w.topics)}</textarea>
         <label for="pl-m${i}">Hito del proyecto</label><input id="pl-m${i}" value="${esc(w.milestone.title)}">
         <label for="pl-k${i}">Tareas del hito (una por línea)</label><textarea id="pl-k${i}" rows="4">${esc(w.milestone.tasks.join("\n"))}</textarea>
-        <p class="muted" lang="en">Entrevista: ${w.interview.map(esc).join(" · ")}</p></details>`).join("")}
+        <p class="muted">Entrevista: ${w.interview.map(esc).join(" · ")}</p></details>`).join("")}
       <div class="row" style="margin-top:12px"><button class="primary" id="pl-use">Guardar este plan</button><button class="secondary" id="pl-again">Regenerar</button></div>`;
     $("#pl-again", out).onclick = gen;
     $("#pl-use", out).onclick = () => {
@@ -1878,7 +1875,7 @@ function test(el) {
       const welcome = !S.placement;
       el.innerHTML = `<section class="card"><h2>${welcome ? `Hola, ${esc(ME.name)}: primero, tu punto de partida` : "Test inicial"}</h2>
         ${welcome ? `<p>Antes de empezar el plan, unos 25 minutos para saber qué dominas y qué te falta para el puesto. Así empiezas en la semana que te corresponde.</p>` : ""}
-        <p>Tres partes: <strong>teoría</strong> (2 preguntas de cada requisito: ${areas.length * 2} en total), <strong>un ejercicio de React</strong> con tests y <strong>una pregunta de entrevista en inglés</strong> (habla 1-2 minutos).</p>
+        <p>Tres partes: <strong>teoría</strong> (2 preguntas de cada requisito: ${areas.length * 2} en total), <strong>un ejercicio de React</strong> con tests y <strong>una pregunta de entrevista</strong> (habla 1-2 minutos).</p>
         <p class="muted">Responde sin buscar nada: el objetivo es medir, no acertar.${S.placement ? ` Último resultado: <strong>${esc(S.placement.level)}</strong> (${esc(S.placement.date)}). Repetirlo vuelve a fijar tu semana de inicio.` : ""}</p>
         <div class="row"><button class="primary" id="go">Empezar el test</button>${welcome ? `<button class="secondary" id="skip">Ahora no, ir al plan</button>` : ""}</div><div id="st0"></div></section>
         <section class="card"><h2>Ofertas y planes</h2>
@@ -1915,12 +1912,12 @@ function test(el) {
       return;
     }
     if (step === 3) {
-      el.innerHTML = `<section class="card"><h2>Parte 3 de 3 · Entrevista en inglés</h2>
-        <p style="font-size:20px" lang="en">${esc(SPOKEN_Q)}</p>
+      el.innerHTML = `<section class="card"><h2>Parte 3 de 3 · Entrevista</h2>
+        <p style="font-size:20px">${esc(SPOKEN_Q)}</p>
         <div class="row"><button class="secondary" id="hear" aria-label="Escuchar la pregunta">▶</button>
         <button class="mic" id="mic" aria-pressed="false" aria-label="Grabar respuesta">${ICON.mic}</button></div>
         <p class="status muted" id="st" role="status"></p>
-        <label for="ans" class="muted">Tu respuesta (dicta o escribe; 1-2 minutos)</label><textarea id="ans" rows="6" lang="en">${esc(spoken)}</textarea>
+        <label for="ans" class="muted">Tu respuesta (dicta o escribe; 1-2 minutos)</label><textarea id="ans" rows="6">${esc(spoken)}</textarea>
         <div class="row" style="margin-top:8px"><button class="primary" id="next">Ver mi resultado</button></div></section>`;
       $("#hear").onclick = () => speak(SPOKEN_Q);
       $("#mic").onclick = async (e) => {
@@ -1935,13 +1932,13 @@ function test(el) {
     const A = byArea(quizOut);
     api("/api/diagnose", { areas: A, code: codeRes && { passed: codeRes.passed, total: codeRes.total, gaveUp: codeRes.gaveUp, prompt: codeRes.prompt, code: codeRes.code }, spoken: { question: SPOKEN_Q, text: spoken } }).then((r) => {
       const startWeek = Math.max(1, Math.min(6, Math.round(r.start_week)));
-      S.placement = { level: r.level, english_cefr: r.english_cefr, start_week: startWeek, date: today(), summary_es: r.summary_es };
+      S.placement = { level: r.level, start_week: startWeek, date: today(), summary_es: r.summary_es };
       A.forEach((a) => addResult({ kind: "test", area: a.id, score: a.pct }));
       if (codeRes) addResult({ kind: "test", area: "react", score: codeRes.score });
       if (!S.plan) { S.start = today(); S.weekOffset = startWeek - 1; selWeek = currentWeek(); }
       save();
       el.innerHTML = `<section class="card"><h2>Tu nivel para el puesto: ${esc(r.level)}</h2>
-        <p>Inglés: <strong>${esc(r.english_cefr)}</strong>${codeRes ? ` · Ejercicio: <strong>${codeRes.passed}/${codeRes.total} tests</strong>` : ""}</p>
+        ${codeRes ? `<p>Ejercicio: <strong>${codeRes.passed}/${codeRes.total} tests</strong></p>` : ""}
         <p>${esc(r.summary_es)}</p>
         <ul class="amap">${A.map((a) => `<li><span>${esc(a.label)}</span><span class="crit-bar ${a.pct >= 70 ? "ok" : a.pct < 50 ? "low" : ""}" role="img" aria-label="${esc(a.label)}: ${a.pct} de 100"><i style="width:${a.pct}%"></i></span><b>${a.pct}</b></li>`).join("")}</ul>
         <h3>Puntos fuertes</h3><ul class="clean">${r.strengths_es.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
@@ -2060,7 +2057,7 @@ function settings(el) {
       <label>Fecha de inicio <input type="date" id="start" value="${S.start}"></label>
       <p><label>Voz del entrevistador <select id="voice">${CFG.tts
         ? CFG.voices.map((v) => `<option value="${v}" ${v === S.voice ? "selected" : ""}>${VOICE_INFO[v] || v} (americana)</option>`).join("")
-        : `<option value="">Automática</option>${voices().map((v) => `<option ${v.name === S.voice ? "selected" : ""}>${esc(v.name)}</option>`).join("")}`}</select></label></p>
+        : `<option value="">Automática</option>${spanishVoices().map((v) => `<option ${v.name === S.voice ? "selected" : ""}>${esc(v.name)}</option>`).join("")}`}</select></label></p>
       <button class="secondary" id="vtest">Probar voz</button>
       <p style="margin-top:16px"><label class="row"><input type="checkbox" id="adapt" ${S.adapt === false ? "" : "checked"}>
         Ajustar los minutos del día a mis resultados (más tiempo a lo más flojo: teoría, código o entrevista)</label></p>
@@ -2125,7 +2122,7 @@ function settings(el) {
   $("#start").onchange = (e) => { S.start = e.target.value || today(); save(); selWeek = currentWeek(); };
   $("#voice").onchange = (e) => { S.voice = e.target.value; save(); };
   $("#adapt").onchange = (e) => { S.adapt = e.target.checked; save(); };
-  $("#vtest").onclick = () => speak("Hi! Thanks for joining us today. Could you start by telling me a bit about yourself?");
+  $("#vtest").onclick = () => speak("¡Hola! Gracias por venir hoy. ¿Puedes empezar contándome un poco sobre ti?");
   const remSave = (msg) => {
     S.reminder = { on: $("#rem-on").checked, time: $("#rem-time").value || "19:00", atLogin: $("#rem-on").checked && $("#rem-login").checked };
     $("#rem-login").disabled = !S.reminder.on; save();

@@ -220,7 +220,7 @@ if (Capacitor.isNativePlatform()) {
   }
 
   const routes = {
-    "/api/config": () => ({ provider: hasKey() ? "free" : "none", mobile: true, transcribe: !!(keys.gemini || keys.groq), tts: true, voices: VOICES }),
+    "/api/config": () => ({ provider: hasKey() ? "free" : "none", mobile: true, transcribe: !!(keys.gemini || keys.groq), tts: false, voices: VOICES }),
     "/api/profiles": profilesList, "/api/profiles/create": profileCreate, "/api/profiles/update": profileUpdate,
     "/api/login": login, "/api/logout": logout,
     "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore,
@@ -258,7 +258,7 @@ if (Capacitor.isNativePlatform()) {
   // ---------- dictado: reconocimiento de voz de Android (rápido, en el teléfono) con la interfaz de
   // webkitSpeechRecognition que la app ya sabe usar. continuous: sigue escuchando tras las pausas hasta stop()
   class AndroidSpeech {
-    lang = "en-US"; interimResults = true; continuous = false; onresult = null; onerror = null; onend = null;
+    lang = "es-ES"; interimResults = true; continuous = false; onresult = null; onerror = null; onend = null;
     async start() {
       Object.assign(this, { text: "", prefix: "", stopped: false, done: false });
       const perm = await SpeechRecognition.requestPermissions().catch(() => ({}));
@@ -315,7 +315,7 @@ if (Capacitor.isNativePlatform()) {
       for (const l of lines) {
         if (id !== speaking) return;
         const b = /^B:/.test(l);
-        await TextToSpeech.speak({ text: l.replace(/^[AB]:\s*/, ""), lang: "en-US", rate: Math.max(0.5, Math.min(2, rate)), pitch: b ? 0.82 : 1.05 }).catch(() => {});
+        await TextToSpeech.speak({ text: l.replace(/^[AB]:\s*/, ""), lang: "es-ES", rate: Math.max(0.5, Math.min(2, rate)), pitch: b ? 0.82 : 1.05 }).catch(() => {});
       }
     },
     stop() { speaking++; TextToSpeech.stop().catch(() => {}); },

@@ -88,7 +88,7 @@ function getWhisper() {
   if (!whisper) whisper = (async () => {
     const { pipeline, env } = await import("@huggingface/transformers");
     env.cacheDir = path.join(process.env.DEV_DATA || here, "models");
-    return pipeline("automatic-speech-recognition", "onnx-community/whisper-base.en", { dtype: "q8", device: "cpu" });
+    return pipeline("automatic-speech-recognition", "onnx-community/whisper-base", { dtype: "q8", device: "cpu" });
   })().catch((e) => { whisper = null; throw e; });
   return whisper;
 }
@@ -109,7 +109,7 @@ async function localTranscript(audio) {
     let loud = 0; for (const v of pcm) if (Math.abs(v) > 0.05) loud++;
     if (loud < 1600) return ""; // < 0,1 s por encima del ruido
     const asr = await getWhisper();
-    const { text } = await asr(pcm, { chunk_length_s: 30 });
+    const { text } = await asr(pcm, { chunk_length_s: 30, language: "spanish", task: "transcribe" });
     // Whisper escribe [BLANK_AUDIO], (silence)… cuando no hay voz
     return text.replace(/\[[^\]]*\]|\([^)]*\)/g, "").trim();
   });
@@ -343,7 +343,7 @@ const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", "
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
-  if (url.pathname === "/api/config") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ provider: hasFree() ? "free" : client ? "claude" : "none", transcribe: true, tts: true, voices: VOICES }));
+  if (url.pathname === "/api/config") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ provider: hasFree() ? "free" : client ? "claude" : "none", transcribe: true, tts: false, voices: VOICES }));
   // solo la propia app: una web abierta en el navegador no puede cambiar claves ni progreso con un POST a localhost
   const origin = req.headers.origin;
   if (req.method === "POST" && origin && origin !== `http://localhost:${PORT}` && origin !== `http://127.0.0.1:${PORT}`) return res.writeHead(403).end();
@@ -376,7 +376,6 @@ export const ready = new Promise((resolve, reject) => {
   server.once("error", reject);
   server.listen(PORT, "127.0.0.1", () => {
     console.log(`Dev Coach → http://localhost:${PORT} (IA: ${[...accounts().map(([n]) => n), ...CHAIN.filter((n) => keys()[n])].map((n) => LABELS[n]).join(" → ") || (client ? MODEL : "sin clave")})`);
-    getKokoro().catch((e) => console.warn("Voz local no disponible:", e.message)); // precarga del modelo de voz
     getWhisper().catch((e) => console.warn("Dictado local no disponible:", e.message));
     resolve(PORT);
   });

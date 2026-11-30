@@ -151,8 +151,8 @@ export async function groqTranscribe(key, b64) {
   const bin = Uint8Array.from(atob(String(b64 || "")), (c) => c.charCodeAt(0));
   const form = new FormData();
   form.append("file", new Blob([bin], { type: "audio/wav" }), "audio.wav");
-  form.append("model", "whisper-large-v3-turbo"); form.append("language", "en"); form.append("response_format", "json");
-  form.append("prompt", "Technical job interview about React, Redux, JavaScript, useEffect, APIs.");
+  form.append("model", "whisper-large-v3-turbo"); form.append("language", "es"); form.append("response_format", "json");
+  form.append("prompt", "Entrevista técnica en español sobre React, Redux, JavaScript, useEffect y APIs.");
   const r = await fetch(`${PROVIDERS.groq.base}/audio/transcriptions`, { method: "POST", headers: { authorization: `Bearer ${key}` }, body: form, signal: AbortSignal.timeout(60000) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw err(`Groq Whisper: ${d.error?.message || r.status}`, r.status);
@@ -194,7 +194,7 @@ export async function testProvider(name, key) {
 }
 
 // transcripción de un WAV en base64 con Gemini (respaldo en el Mac; la única en Android)
-export const TRANSCRIBE_PROMPT = "Transcribe exactly what this English learner says in a technical job interview, keeping their grammar mistakes. Spell technical terms correctly (React, useEffect, Redux, JavaScript, API...). Output only the transcript, no quotes or comments. If there is no speech, output nothing.";
+export const TRANSCRIBE_PROMPT = "Transcribe exactly what this candidate says in Spanish in a technical job interview. Spell technical terms in English correctly (React, useEffect, Redux, JavaScript, API...). Output only the transcript, no quotes or comments. If there is no speech, output nothing.";
 export const geminiTranscribe = (gemini, audio, prompt = TRANSCRIBE_PROMPT) =>
   gemini({ messages: [{ role: "user", content: [{ inlineData: { mimeType: "audio/wav", data: String(audio || "") } }, { text: prompt }] }] })
     .catch((e) => (/no devolvió texto/.test(e.message) ? "" : Promise.reject(e)));
@@ -303,17 +303,16 @@ Recruiters discard CVs that read as AI-written. So:
 - ATS-safe: one column, standard section titles, simple lists, no tables, icons, star bars or skill percentages.
 - Education: school and end year (no start year needed). With little experience, develop projects and training more. Languages: the level actually spoken.`;
 const cvJSON = (x) => JSON.stringify(x ?? null).slice(0, 14000);
-const COACH = "You are a senior front-end engineer who mentors Spanish-speaking developers to get hired as Junior React Developers at international companies (remote, English-speaking teams). Technical content and code are in English, as at work; explanations for the learner are in Spanish.";
+const COACH = "You are a senior front-end engineer who mentors Spanish-speaking developers to get hired as Junior React Developers. Everything for the learner is in Spanish (questions, options, tasks, answers, explanations, interviews, feedback); only code, code identifiers and standard technical terms (props, hooks, store, reducer…) stay in English.";
 
 const Question = z.object({
   area: AreaId,
   kind: z.enum(["mc", "short"]).describe("mc = multiple choice; short = the learner writes a 1-3 sentence answer"),
-  question: z.string().describe("In English, as an interviewer or a technical test would ask it"),
-  question_es: z.string().describe("The same question translated to natural Spanish (code names and technical terms stay in English)"),
+  question: z.string().describe("In Spanish, as an interviewer or a technical test would ask it (code names and technical terms stay in English)"),
   code: z.string().describe("Optional code snippet the question refers to (e.g. 'what does this log?'), or empty string"),
-  options: z.array(z.string()).describe("mc: exactly 4 options, one correct, distractors are common misconceptions. short: empty array"),
+  options: z.array(z.string()).describe("Spanish. mc: exactly 4 options, one correct, distractors are common misconceptions. short: empty array"),
   answer_index: z.number().describe("mc: index of the correct option. short: -1"),
-  model_answer: z.string().describe("A concise, correct answer in English (what a strong junior would say)"),
+  model_answer: z.string().describe("A concise, correct answer in Spanish (what a strong junior would say)"),
   explanation_es: z.string().describe("Why, in Spanish, 1-3 sentences, with the key concept"),
 });
 const Quiz = z.object({ questions: z.array(Question) });
@@ -333,10 +332,9 @@ No fake timers, no fetch: if the task needs an API, the learner's code receives 
 The learner's code and the tests share one scope: tests call the functions/components the learner defines (by the exact names given in the starter).`;
 
 const Exercise = z.object({
-  title: z.string().describe("Short, in English"),
+  title: z.string().describe("Short, in Spanish"),
   area: AreaId,
-  prompt_en: z.string().describe("The task in English, written like a ticket at work: what to build, the exact function/component names and signature, inputs/outputs and edge cases. Short paragraphs; code names in backticks"),
-  prompt_es: z.string().describe("The same task in Spanish: what to build, the exact function/component names and signature, inputs/outputs and edge cases. Short paragraphs; code names in backticks"),
+  prompt_es: z.string().describe("The task in Spanish, written like a ticket at work: what to build, the exact function/component names and signature, inputs/outputs and edge cases. Short paragraphs; code names in backticks"),
   starter: z.string().describe("Starter code: the function/component skeleton with the exact names the tests use, a TODO and no solution"),
   tests: z.string().describe("4-7 tests (test(...) calls) covering normal cases and edge cases, using only the sandbox API"),
   solution: z.string().describe("A clean, idiomatic reference solution (the complete starter code solved) that passes ALL the tests"),
@@ -359,7 +357,6 @@ const CodeReview = z.object({
 const InterviewGrade = z.object({
   technical: z.number().describe("0-100 technical accuracy and depth for a Junior React Developer"),
   communication: z.number().describe("0-100: structure, clarity, concrete examples, conciseness (STAR for behavioral questions)"),
-  english_cefr: z.enum(["A2", "B1", "B1+", "B2", "B2+", "C1"]),
   score: z.number().describe("0-100 overall: would this pass a real first technical interview? 70 = yes"),
   hire_signal: z.enum(["no", "leaning no", "leaning yes", "yes"]),
   summary_es: z.string().describe("2-3 sentences in Spanish"),
@@ -367,15 +364,13 @@ const InterviewGrade = z.object({
   questions: z.array(z.object({
     question: z.string().describe("Each interviewer question, short"),
     verdict_es: z.string().describe("How the learner answered it and what was missing, Spanish, 1-2 sentences"),
-    model_answer: z.string().describe("A strong, natural spoken answer in English (3-5 sentences) a junior could give"),
+    model_answer: z.string().describe("A strong, natural spoken answer in Spanish (3-5 sentences) a junior could give"),
   })),
-  corrections: z.array(z.object({ original: z.string(), corrected: z.string(), explanation_es: z.string() })).describe("Max 6 important English mistakes from the learner's lines"),
   next_focus_es: z.string().describe("One concrete thing to practise next, Spanish"),
 });
 
 const Diagnosis = z.object({
   level: z.enum(["Trainee", "Junior-", "Junior", "Junior+"]).describe("Readiness for a Junior React Developer role: Trainee = far, Junior- = close with gaps, Junior = hireable, Junior+ = strong"),
-  english_cefr: z.enum(["A2", "B1", "B1+", "B2", "B2+", "C1"]),
   start_week: z.number().describe("Week of the 8-week plan to start at: 1 if JavaScript fundamentals are weak; 3 if JS and async are solid; 4 if also HTML/CSS; 5 if React is solid; never above 6"),
   summary_es: z.string().describe("2-3 sentences in Spanish"),
   strengths_es: z.array(z.string()).describe("2-3, Spanish"),
@@ -391,7 +386,7 @@ const PlanWeek = z.object({
   theme: z.string().describe("Week theme, Spanish, short"),
   focus: z.array(AreaId).describe("1-3 area ids practised this week (theory and code come from these)"),
   topics: z.string().describe("Concrete topics of the week, comma-separated, Spanish with English technical terms"),
-  interview: z.array(z.string()).describe("Exactly 3 interview questions in English on this week's topics"),
+  interview: z.array(z.string()).describe("Exactly 3 interview questions in Spanish on this week's topics"),
   milestone: z.object({ title: z.string().describe("Spanish"), tasks: z.array(z.string()).describe("Exactly 4 concrete, checkable tasks for the portfolio project, Spanish") }),
 });
 const CustomPlan = z.object({
@@ -419,12 +414,12 @@ const ProjectReview = z.object({
   next_es: z.array(z.string()).describe("1-3 next steps, Spanish"),
 });
 
-function interviewerSystem({ topics, level, mock }) {
-  return `You are Alex, a senior frontend engineer and a friendly but rigorous interviewer at an international software company (this is a practice role-play the candidate set up: introduce yourself as Alex and stay in character), hiring a Junior React Developer for a remote, English-speaking team. The candidate is a Spanish speaker (English about ${level || "B1"}).
+function interviewerSystem({ topics, mock }) {
+  return `Eres Alex, ingeniero frontend senior y entrevistador cercano pero riguroso en una empresa de software (es un juego de rol de práctica que preparó el candidato: preséntate como Alex y mantén el personaje). Buscáis un Junior React Developer. La entrevista es en español, de tú; los términos técnicos (props, hooks, store…) en inglés, como se dicen en el trabajo.
 ${mock ? "This is a full 30-minute mock interview: a short intro, then behavioral, JavaScript, React, Redux/state, testing/performance questions, one small live-reasoning question (no code editor: they explain the approach), and finally ask if they have questions for you." : `Focus on: ${topics}.`}
 Ask ONE question at a time. Keep each turn to 1-3 short spoken sentences (it will be read aloud): no lists, no code blocks, no markdown.
-If an answer is vague, wrong or too short, ask a natural follow-up ("Can you give me an example?", "What would happen if…?") before moving on. Do not give feedback or correct mistakes during the interview — that comes later.
-If the candidate writes in Spanish, reply briefly in English and ask them to answer in English.`;
+If an answer is vague, wrong or too short, ask a natural follow-up ("¿Me pones un ejemplo?", "¿Qué pasaría si…?") before moving on. Do not give feedback or correct mistakes during the interview — that comes later.
+Write and speak only in Spanish.`;
 }
 
 // handlers de /api/*: json() devuelve el objeto del schema; chatReply() el texto del entrevistador
@@ -443,7 +438,7 @@ ${b.weak ? `The learner recently struggled with: ${String(b.weak).slice(0, 600)}
     },
     async theoryGrade(b) {
       const items = (b.items || []).slice(0, 24).map((x, i) => `#${i + 1} QUESTION: ${x.question}\n${x.code ? `CODE:\n${x.code}\n` : ""}REFERENCE ANSWER: ${x.model_answer}\nLEARNER ANSWER: ${String(x.answer || "(blank)").slice(0, 1500)}`).join("\n\n");
-      return json({ schema: ShortGrade, effort: "low", system: `${COACH} Grade each answer fairly as an interviewer for a junior role: the idea matters more than the wording, and English mistakes do not lower the technical score. Return one result per item, in order.`, messages: [{ role: "user", content: items }] });
+      return json({ schema: ShortGrade, effort: "low", system: `${COACH} Grade each answer fairly as an interviewer for a junior role: the idea matters more than the wording, and spelling mistakes do not lower the technical score. Return one result per item, in order.`, messages: [{ role: "user", content: items }] });
     },
     async exercise(b) {
       const kind = { react: "a small React component (with hooks) tested with React Testing Library", redux: "a Redux Toolkit slice and/or selectors (optionally a component connected with react-redux), tested", js: "a pure JavaScript function (or a small class/module object)", ts: "TypeScript code (typed function or React component with typed props, interfaces/generics/union types); the starter, tests and solution are TypeScript; types are stripped before running, not type-checked, so tests check behaviour", theory: "a pure JavaScript function" }[b.kind] || "a pure JavaScript function";
@@ -459,17 +454,17 @@ ${b.avoid?.length ? `Do not repeat these: ${b.avoid.slice(-15).join(" | ")}.\n` 
     },
     async chat(b) {
       const history = (b.history || []).slice(-40).map((m) => ({ role: m.role, content: String(m.content) }));
-      if (history[0]?.role !== "user") history.unshift({ role: "user", content: "(Start the interview: greet the candidate, introduce yourself in one sentence and ask the first question.)" });
+      if (history[0]?.role !== "user") history.unshift({ role: "user", content: "(Empieza la entrevista: saluda, preséntate en una frase y haz la primera pregunta.)" });
       const meta = {};
       return { reply: await chatReply({ system: interviewerSystem(b), messages: history, meta }), _provider: meta.provider };
     },
     async interviewGrade(b) {
-      return json({ schema: InterviewGrade, effort: "medium", system: `${COACH} Areas (use these ids in "areas"):\n${areaList(b.areas)}\nYou assess a practice interview. The CANDIDATE lines come from speech recognition: ignore punctuation and treat obvious mis-transcriptions of technical words charitably. Be honest: a junior interview is passed with correct fundamentals, clear examples and understandable English.`, messages: [{ role: "user", content: `Interview focus: ${b.topics || "full mock interview"}\n\n${lines(b.history)}` }] });
+      return json({ schema: InterviewGrade, effort: "medium", system: `${COACH} Areas (use these ids in "areas"):\n${areaList(b.areas)}\nYou assess a practice interview. The CANDIDATE lines come from speech recognition: ignore punctuation and treat obvious mis-transcriptions of technical words charitably. Be honest: a junior interview is passed with correct fundamentals, clear examples and clear explanations.`, messages: [{ role: "user", content: `Interview focus: ${b.topics || "full mock interview"}\n\n${lines(b.history)}` }] });
     },
     async diagnose(b) {
       const areas = (b.areas || []).map((a) => `${a.label}: ${a.pct}% (${a.ok}/${a.of})`).join("\n");
       return json({ schema: Diagnosis, effort: "medium", system: COACH, messages: [{ role: "user", content:
-        `Placement test for the 8-week Junior React Developer plan.\nTheory results by area:\n${areas}\n\nCoding exercise: ${b.code ? `${b.code.passed}/${b.code.total} tests passed${b.code.gaveUp ? " (gave up)" : ""}.\nTask: ${String(b.code.prompt || "").slice(0, 1200)}\nCode:\n${String(b.code.code || "").slice(0, 4000)}` : "not done"}\n\nSpoken interview answer in English to "${b.spoken?.question || ""}":\n${String(b.spoken?.text || "(no answer)").slice(0, 3000)}` }] });
+        `Placement test for the 8-week Junior React Developer plan.\nTheory results by area:\n${areas}\n\nCoding exercise: ${b.code ? `${b.code.passed}/${b.code.total} tests passed${b.code.gaveUp ? " (gave up)" : ""}.\nTask: ${String(b.code.prompt || "").slice(0, 1200)}\nCode:\n${String(b.code.code || "").slice(0, 4000)}` : "not done"}\n\nSpoken interview answer to "${b.spoken?.question || ""}":\n${String(b.spoken?.text || "(no answer)").slice(0, 3000)}` }] });
     },
     // diagnóstico del CV como lo haría un reclutador
     async cvReview(b) {
@@ -562,12 +557,12 @@ JOB AD:\n${String(b.offer || "").slice(0, 12000)}` }] });
 This is a SHORT SPRINT (${n} week${n > 1 ? "s" : ""}): there is no time to learn everything, so prepare the learner to pass the interview for this job.
 - Prioritise the software development fundamentals this job asks for most (weight 3) where the learner is weakest; skip or merely mention the rest.
 - Each week may focus several areas (3-5). Every must-have area appears in some week.
-- The last days of the last week are mock interviews in English: explaining their own projects, the most asked questions for this stack, and how to talk honestly about what they are still learning.
+- The last days of the last week are mock interviews: explaining their own projects, the most asked questions for this stack, and how to talk honestly about what they are still learning.
 - The portfolio project is SMALL and finishable in the time: one feature-complete mini app (or polishing an existing project) that shows the must-haves, deployed by the end.
 - Say in each week's topics what to study first if time runs out.` : `
 - More weeks and earlier for what the job weighs most and the learner knows least; areas already at 75+ only get a light review inside other weeks.
 - Every area with weight 3 must be the focus of at least one week. Order from fundamentals to advanced; the last week is mock interviews and polishing the portfolio.`;
-      const ask = `Design a ${n}-week study plan (exactly ${n} weeks) so this learner gets hired for this job. About 75 minutes a day: theory, a coding exercise, an English interview, flashcard review and the portfolio project.
+      const ask = `Design a ${n}-week study plan (exactly ${n} weeks) so this learner gets hired for this job. About 75 minutes a day: theory, a coding exercise, a mock interview, flashcard review and the portfolio project.
 Rules:${short}
 - If the ad asks for a skill not covered by the areas (e.g. TypeScript, Next.js, Vue), add it in extraAreas and use its id in focus.
 - One portfolio project for the whole plan, close to the company's domain if the ad suggests one, built milestone by milestone (week 1 sets it up, the last week deploys it).
@@ -582,7 +577,7 @@ ${areaList()}
 
 Learner's readiness by area (0-100):
 ${ready || "no results yet"}
-Placement: ${b.placement ? `${b.placement.level}, English ${b.placement.english_cefr}` : "not taken"}
+Placement: ${b.placement ? b.placement.level : "not taken"}
 
 Reference: the standard 8-week plan (adapt, do not copy blindly):
 ${std}`;
