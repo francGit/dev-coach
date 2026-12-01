@@ -229,6 +229,7 @@ if (Capacitor.isNativePlatform()) {
     "/api/tts": tts,
     "/api/quiz": AI.quiz, "/api/theory/grade": AI.theoryGrade, "/api/exercise": AI.exercise, "/api/code/review": AI.codeReview,
     "/api/chat": AI.chat, "/api/interview/grade": AI.interviewGrade, "/api/diagnose": AI.diagnose, "/api/job": AI.job, "/api/cv/parse": AI.cvParse, "/api/cv/skills": AI.cvSkills, "/api/cv/tailor": AI.cvTailor, "/api/cv/review": AI.cvReview, "/api/cv/coach": AI.cvCoach, "/api/cv/linkedin": AI.cvLinkedin, "/api/cv/market": AI.cvMarket,
+    "/api/link/save": () => ({ saved: false }), // B2 Coach en Android no lee este enlace
     "/api/radar/jobs": (b) => radarJobs(b, async (url, headers) => { const r = await CapacitorHttp.get({ url, headers, connectTimeout: 20000, readTimeout: 20000 }); return { status: r.status, data: r.data }; }), "/api/project/review": AI.projectReview,
   };
   const respond = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });

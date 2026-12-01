@@ -4,22 +4,26 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dev Coach</title>
+<link rel="stylesheet" href="design-tokens.css">
 <style>
   /* look suizo / Braun («Material iOS Design»): gris cálido, negro, grotesca en negrita, píldoras, puntos; acentos amarillo y naranja */
   :root { --yellow:#E8F03C; --orange:#FF6B3D; --orange-soft:#FFD2C2; --sand:#D8D2C6;
     --violet:#121212; --violet-soft:#9A9993; --pink:#D8D2C6; --pink-soft:#D8D2C6;
-    --bg:#E4E3DE; --card:#F5F4F0; --text:#121212; --muted:#5E5D58; --ghost:#8C8B85; --line:#D3D2CB; --accent:#121212; --accent-2:#121212; --accent-text:#fff;
-    --cta:#E8F03C; --cta-text:#121212; --chip:#EAE9E4; --ok:#1E7A3C; --bad:#C8321E; --soft:#EAE9E4; --radius:28px; --pill:#121212; --pill-text:#fff; --dot:rgb(18 18 18 / .16);
+    --bg:var(--surface-0); --card:var(--surface-1); --text:var(--ink); --muted:var(--ink-muted); --ghost:#8C8B85; --line:#D3D2CB; --accent:#121212; --accent-2:#121212; --accent-text:#fff;
+    --cta:var(--app-action); --cta-text:var(--on-action); --chip:var(--chip); --ok:#1E7A3C; --bad:#C8321E; --soft:#EAE9E4; --radius:28px; --pill:#121212; --pill-text:#fff; --dot:rgb(18 18 18 / .16);
     --shadow:0 1px 0 rgb(0 0 0 / .03);
     --s1:#2a78d6; --s2:#eb6834; --s3:#1baf7a; color-scheme:light; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#141414; --card:#1F1F1D; --text:#F2F1EC; --muted:#AAA9A2; --ghost:#7A7973; --line:#33322E; --accent:#F2F1EC; --accent-2:#F2F1EC; --accent-text:#121212;
+  @media (prefers-color-scheme: dark) { :root { --bg:var(--surface-0); --card:var(--surface-1); --text:var(--ink); --muted:var(--ink-muted); --ghost:#7A7973; --line:#33322E; --accent:#F2F1EC; --accent-2:#F2F1EC; --accent-text:#121212;
     --sand:#34332F; --chip:#2A2A27; --ok:#6FD19A; --bad:#FF9B8A; --soft:#2A2A27; --pill:#E8F03C; --pill-text:#121212; --dot:rgb(242 241 236 / .14); --violet-soft:#7A7973;
     --shadow:none; --s1:#3987e5; --s2:#d95926; --s3:#199e70; color-scheme:dark; } }
   @media (prefers-color-scheme: dark) { html .brand .logo { background:var(--yellow); color:#121212; } }
   * { box-sizing: border-box; }
   body { margin:0; font:16px/1.5 "Helvetica Neue", Helvetica, Inter, Roboto, Arial, system-ui, sans-serif; font-feature-settings:"tnum"; background:var(--bg); color:var(--text); -webkit-font-smoothing:antialiased; }
-  .shell { display:grid; grid-template-columns:248px minmax(0,1fr); min-height:100vh; }
-  aside.side { position:sticky; top:0; height:100vh; display:flex; flex-direction:column; gap:20px; padding:24px 16px; background:var(--bg); }
+  .shell { display:grid; grid-template-columns:96px minmax(0,1fr); min-height:100vh; }
+  aside.side { position:sticky; top:0; height:100vh; display:flex; flex-direction:column; align-items:center; gap:20px; padding:24px 10px; background:var(--bg); }
+  aside.side nav { align-items:center; gap:8px; } aside.side nav button { flex-direction:column; gap:4px; width:72px; padding:10px 0; border-radius:20px; font-size:12px; text-align:center; justify-content:center; }
+  aside.side .brand h1 { display:none; } aside.side .brand .logo { width:52px; height:52px; font-size:15px; }
+  .side-stats .who b, .side-stats .stat { display:none; } .side-stats .who { flex-direction:column; gap:4px; padding:0; } .side-stats .who button.link { font-size:12px; text-align:center; }
   .brand { display:flex; align-items:center; gap:10px; padding:0 8px; }
   .brand .logo { width:40px; height:40px; border-radius:50%; display:grid; place-items:center; background:#121212; color:var(--yellow); font-weight:700; font-size:14px; letter-spacing:-.04em; }
   .brand h1 { font-size:20px; margin:0; letter-spacing:-.03em; line-height:1.05; } .brand small { display:block; color:var(--muted); font-size:12px; font-weight:500; }
@@ -35,9 +39,9 @@
   main { max-width:980px; width:100%; margin:0 auto; padding:28px 24px; }
   @media (max-width: 900px) {
     .shell { grid-template-columns:1fr; }
-    aside.side { position:sticky; z-index:2; height:auto; flex-direction:row; align-items:center; gap:8px; padding:8px 12px; border-right:0; border-bottom:1px solid var(--line); }
-    .brand small, .side-stats { display:none; } .brand h1 { display:none; }
-    .shell > * { min-width:0; } nav { flex-direction:row; overflow-x:auto; scrollbar-width:none; min-width:0; flex:1; } nav button { flex:none; padding:8px 10px; gap:8px; }
+    aside.side { position:fixed; inset:auto 0 0 0; z-index:5; height:auto; flex-direction:row; gap:0; padding:6px 8px calc(6px + env(safe-area-inset-bottom, 0px)); background:var(--card); border-top:1px solid var(--line); }
+    .brand, .side-stats { display:none; } main { padding-bottom:96px; }
+    .shell > * { min-width:0; } aside.side nav { flex-direction:row; flex:1; display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:4px; } aside.side nav button { width:auto; padding:8px 0; }
   }
   .card { background:var(--card); border:0; border-radius:var(--radius); padding:28px; margin-bottom:20px; box-shadow:var(--shadow); }
   .card .card { box-shadow:none; padding:18px; background:var(--soft); border-radius:20px; }
@@ -193,6 +197,33 @@
   .patch.applied { border-color:var(--ok); } .patch.discarded { opacity:.7; }
   .patch-text { white-space:pre-wrap; font:inherit; font-size:14px; line-height:1.5; margin:6px 0; padding:10px 12px; border-radius:12px; background:var(--soft); overflow-wrap:anywhere; }
   .li-block { margin:16px 0; } .li-block h3 { margin:0; }
+  /* ---------- Hoy (sistema Coach) ---------- */
+  main.wide { max-width:1240px; }
+  .hoy { display:flex; flex-direction:column; gap:20px; }
+  .hoy-strip { display:flex; align-items:center; gap:14px; flex-wrap:wrap; background:var(--strong); color:var(--on-strong); border-radius:999px; padding:8px 8px 8px 24px; }
+  .hoy-strip .dim { color:var(--on-strong-muted); font-size:14px; } .hoy-strip .end { margin-left:auto; }
+  .hoy-pill { display:inline-flex; align-items:center; font-weight:800; background:var(--app-action); color:var(--on-action); border-radius:999px; padding:10px 18px; text-decoration:none; border:0; font:inherit; font-weight:800; cursor:pointer; min-height:44px; }
+  .hoy-grid { display:grid; grid-template-columns:300px minmax(0,1fr); gap:20px; align-items:start; }
+  .hoy-side { background:var(--surface-1); border-radius:32px; padding:24px; display:flex; flex-direction:column; gap:4px; position:sticky; top:20px; }
+  .hoy-side-h { display:flex; justify-content:space-between; align-items:baseline; padding:0 8px 12px; } .hoy-side-h strong { font-size:18px; }
+  .hoy-steps { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:4px; }
+  .hoy-steps li { display:flex; align-items:center; gap:14px; padding:8px 12px; border-radius:20px; }
+  .hoy-steps .n { width:32px; height:32px; flex:none; border-radius:50%; border:1.5px solid var(--line); display:grid; place-items:center; font-size:14px; font-weight:700; }
+  .hoy-steps .b { flex:1; display:flex; flex-direction:column; } .hoy-steps .b span, .hoy-steps .m { font-size:13px; color:var(--ink-muted); }
+  .hoy-steps li.now { background:var(--strong); color:var(--on-strong); } .hoy-steps li.now .n { background:var(--app-action); color:var(--on-action); border:0; }
+  .hoy-steps li.now .b span, .hoy-steps li.now .m { color:var(--on-strong-muted); }
+  .hoy-steps li.done .n { border-color:var(--ok); color:var(--ok); } .hoy-steps li.done strong { text-decoration:line-through; }
+  .hoy-steps button { font:inherit; background:none; border:0; color:inherit; text-align:left; padding:0; cursor:pointer; display:flex; align-items:center; gap:14px; width:100%; min-height:40px; }
+  .hoy-ready { margin-top:12px; padding:14px 8px 0; border-top:1px solid var(--line); display:flex; flex-direction:column; gap:10px; }
+  .hoy-ready ul { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:8px; font-size:13px; }
+  .hoy-ready li { display:grid; grid-template-columns:120px 1fr 28px; gap:10px; align-items:center; } .hoy-ready li b { text-align:right; font-weight:500; }
+  .hoy-bar { height:6px; border-radius:999px; background:var(--line); display:flex; } .hoy-bar i { border-radius:999px; background:var(--ink); }
+  .hoy-tag { font-size:11px; font-weight:700; background:var(--app-action); color:var(--on-action); border-radius:999px; padding:1px 6px; }
+  .hoy-main { min-width:0; } .hoy-main > .card:first-child { background:var(--surface-2); }
+  @media (max-width: 900px) { .hoy-grid { grid-template-columns:1fr; } .hoy-side { position:static; order:2; } .hoy-strip { border-radius:24px; } }
+  .hub { display:grid; grid-template-columns:repeat(auto-fill, minmax(220px,1fr)); gap:12px; }
+  .hub button { text-align:left; font:inherit; color:inherit; background:var(--surface-1); border:1.5px solid transparent; border-radius:24px; padding:20px; cursor:pointer; display:flex; flex-direction:column; gap:6px; min-height:120px; }
+  .hub button:hover { border-color:var(--ink); } .hub strong { font-size:18px; } .hub span { color:var(--ink-muted); font-size:14px; }
   @keyframes spin { to { transform:rotate(360deg); } }
   @keyframes pulse { 50% { opacity:.25; } }
   @media (prefers-reduced-motion: reduce) { .spinner, .rec-dot { animation:none; } }
@@ -203,14 +234,9 @@
 <aside class="side">
   <div class="brand"><div class="logo" aria-hidden="true">&lt;/&gt;</div><h1>Dev <span class="ghost">Coach</span><small>Junior React · 8 semanas</small></h1></div>
   <nav aria-label="Secciones">
-    <button data-view="plan"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>Plan</button>
-    <button data-view="theory"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2zM22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z"/></svg>Teoría</button>
-    <button data-view="code"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg>Código</button>
-    <button data-view="interview"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.2A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z"/></svg>Entrevista</button>
-    <button data-view="project"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="8" r="3"/><path d="M6 9v6M18 11a6 6 0 0 1-6 6H9"/></svg>Proyecto</button>
-    <button data-view="review"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 10 5-10 5L2 7l10-5z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/></svg>Repaso</button>
-    <button data-view="test"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg>Test y oferta</button>
+    <button data-view="today"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Hoy</button>
     <button data-view="cv"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>Empleo</button>
+    <button data-view="practice"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg>Practicar</button>
     <button data-view="settings"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Ajustes</button>
   </nav>
   <div class="side-stats" id="side-stats" aria-live="polite"></div>

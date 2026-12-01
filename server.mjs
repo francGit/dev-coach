@@ -335,9 +335,20 @@ async function importQuiet(spec) {
   finally { events.forEach((e, i) => process.listeners(e).forEach((l) => before[i].has(l) || process.off(e, l))); }
 }
 
+// para B2 Coach: la semana activa y la oferta, en un archivo junto a progress.db (solo en el Mac)
+async function linkSave(b) {
+  if (!process.env.DEV_DATA) return { saved: false };
+  const str = (v, n) => String(v ?? "").slice(0, n);
+  const link = { week: Number(b.week) || 1, theme: str(b.theme, 200), topics: str(b.topics, 600), interview: (Array.isArray(b.interview) ? b.interview : []).slice(0, 6).map((q) => str(q, 300)),
+    offer: b.offer ? { title: str(b.offer.title, 160), interviewDate: /^\d{4}-\d{2}-\d{2}$/.test(b.offer.interviewDate) ? b.offer.interviewDate : "" } : null,
+    englishWeight: Number(b.englishWeight) || 0, updatedAt: new Date().toISOString() };
+  await writeFile(path.join(process.env.DEV_DATA, "devcoach-link.json"), JSON.stringify(link, null, 1));
+  return { saved: true };
+}
 const routes = { "/api/usage": usageRoute, "/api/profiles": profilesList, "/api/profiles/create": profileCreate, "/api/profiles/update": profileUpdate, "/api/login": login, "/api/logout": logout, "/api/state/get": stateGet, "/api/state/save": stateSave, "/api/backups": backupsList, "/api/backups/restore": backupRestore, "/api/cloud/now": cloudNow, "/api/cloud/pull": cloudPullNow,
   "/api/quiz": AI.quiz, "/api/theory/grade": AI.theoryGrade, "/api/exercise": AI.exercise, "/api/code/review": AI.codeReview, "/api/chat": AI.chat, "/api/interview/grade": AI.interviewGrade,
   "/api/diagnose": AI.diagnose, "/api/job": AI.job, "/api/cv/parse": AI.cvParse, "/api/cv/skills": AI.cvSkills, "/api/cv/tailor": AI.cvTailor, "/api/cv/review": AI.cvReview, "/api/cv/coach": AI.cvCoach, "/api/cv/linkedin": AI.cvLinkedin, "/api/cv/market": AI.cvMarket,
+  "/api/link/save": linkSave,
   "/api/radar/jobs": (b) => radarJobs(b, async (u, headers) => { const r = await fetch(u, { headers, signal: AbortSignal.timeout(20000) }); return { status: r.status, data: await r.json().catch(() => null) }; }), "/api/project/review": AI.projectReview, "/api/transcribe": transcribe, "/api/tts": tts, "/api/keys": keysRoute, "/api/plan": AI.plan };
 const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".woff2": "font/woff2" };
 
